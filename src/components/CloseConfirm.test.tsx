@@ -47,7 +47,7 @@ describe("CloseConfirm", () => {
     const dialog = await openDialog();
 
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByText("要关闭 Xieyi 吗？")).toBeInTheDocument();
+    expect(screen.getByText("要退出 Xieyi 写意吗？")).toBeInTheDocument();
     expect(
       screen.getByRole("switch", { name: "不再询问" }),
     ).toHaveAttribute("aria-checked", "false");

@@ -165,6 +165,7 @@ export function EngineSelectMenu({
     <div ref={ref} className="relative">
       <button
         className={className}
+        data-variant="secondary"
         style={style}
         onClick={() => setOpen((v) => !v)}
         disabled={disabled}

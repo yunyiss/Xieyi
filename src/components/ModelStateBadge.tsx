@@ -16,17 +16,21 @@ export function stateLabel(state: string): string {
   return STATE_LABEL[state] ?? "未加载";
 }
 
+/** 状态文案 + 是否处于"热"状态，供设置里的模型卡片复用。 */
+export function stateBadge(state: string): { text: string; hot: boolean } {
+  return {
+    text: stateLabel(state),
+    hot:
+      state === "loaded" ||
+      state === "loading" ||
+      state === "warming" ||
+      state === "unloading",
+  };
+}
+
 /** 当前模型在引擎里的状态标签。 */
 export function ModelStateBadge({ state }: Props) {
-  const mapping: Record<string, { text: string; hot: boolean }> = {
-    loaded: { text: "已加载", hot: true },
-    loading: { text: "加载中", hot: true },
-    warming: { text: "预热中", hot: true },
-    unloading: { text: "卸载中", hot: true },
-    unloaded: { text: "未加载", hot: false },
-    missing: { text: "未加载", hot: false },
-  };
-  const info = mapping[state] ?? { text: "未加载", hot: false };
+  const info = stateBadge(state);
 
   return (
     <span

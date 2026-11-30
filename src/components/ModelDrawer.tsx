@@ -43,8 +43,18 @@ import {
   type RuntimeStatus,
   type Settings,
 } from "../lib/ipc";
+import { useFocusTrap } from "../lib/useFocusTrap";
 import { useTauriEvent } from "../lib/useTauriEvent";
 import { formatEta, formatSpeed, useSpeed } from "../lib/useSpeed";
+import { Alert } from "./ui/Alert";
+import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { FieldRow } from "./ui/FieldRow";
+import { IconButton } from "./ui/IconButton";
+import { stateBadge } from "./ModelStateBadge";
+import { Progress } from "./ui/Progress";
+import { Section } from "./ui/Section";
+import { SettingRow } from "./ui/SettingRow";
 import { DownloadSourceSettings } from "./DownloadSourceSettings";
 import { EngineDropOverlay, EngineSelectMenu, useEngineDrop } from "./EngineSelect";
 import { HardwareStatus } from "./HardwareStatus";
@@ -141,19 +151,6 @@ interface Props {
 
 const btnClass =
   "btn h-7 rounded-md border px-2 text-[11px] transition-colors disabled:opacity-50";
-
-const btnStyle = {
-  background: "var(--surface)",
-  borderColor: "var(--border)",
-  color: "var(--text)",
-};
-
-function stateLabel(state: string): { text: string; hot: boolean } {
-  if (state === "loaded") return { text: "已加载", hot: true };
-  if (state === "loading") return { text: "加载中", hot: true };
-  if (state === "unloading") return { text: "卸载中", hot: true };
-  return { text: "未加载", hot: false };
-}
 
 /** 引擎下载各阶段的中文说明。 */
 function stageText(stage: string): string {
@@ -490,6 +487,10 @@ export function ModelDrawer({
       void handleEngineDrop(path);
     },
   );
+
+  // 焦点陷阱：打开后 Tab 只在抽屉内循环，关闭时还给「设置」按钮
+  const drawerRef = useRef<HTMLElement>(null);
+  useFocusTrap(drawerRef, open);
 
   if (!open && !closing) return null;
 
@@ -915,6 +916,8 @@ export function ModelDrawer({
     try {
       await setGpuLayers(value);
       setSettings((prev) => (prev ? { ...prev, gpuLayers: value } : prev));
+      // 层数是引擎启动参数，改完必须重启
+      setNeedsRestart(true);
     } catch (e) {
       setError(String(e));
     }
@@ -1000,6 +1003,7 @@ export function ModelDrawer({
       {/* 拖放提示层：盖在窗口最上层，松手前不给任何误操作的机会 */}
       <EngineDropOverlay show={engineDropOver} />
       <aside
+        ref={drawerRef}
         className="drawer fixed bottom-2 right-2 top-2 z-50 flex w-[380px] flex-col overflow-hidden rounded-[16px]"
         style={{
           background: "var(--surface)",
@@ -1014,15 +1018,23 @@ export function ModelDrawer({
           style={{ borderColor: "var(--border)" }}
         >
           <h2 className="m-0 text-[14px] font-medium">设置</h2>
-          <button
-            className="btn ml-auto flex h-7 w-7 items-center justify-center rounded-lg border"
-            style={btnStyle}
-            onClick={onClose}
-            aria-label="关闭"
+          <IconButton
+            label="关闭"
             title="关闭（Esc）"
+            size="sm"
+            bordered
+            className="ml-auto"
+            onClick={onClose}
           >
-            ✕
-          </button>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden>
+              <path
+                d="m6 6 12 12M18 6 6 18"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+              />
+            </svg>
+          </IconButton>
         </header>
 
         {/* 四页签：通用（偏好 + 硬件 + 存储）/ 引擎 / 模型与术语 / 下载源。
@@ -1034,10 +1046,10 @@ export function ModelDrawer({
         >
           {(
             [
-              { key: "general", label: "通用" },
+              { key: "general", label: "常规" },
               { key: "engine", label: "引擎" },
-              { key: "models", label: "模型与术语" },
-              { key: "network", label: "下载源" },
+              { key: "models", label: "模型" },
+              { key: "network", label: "下载" },
             ] as const
           ).map((t) => {
             const active = tab === t.key;
@@ -1058,121 +1070,19 @@ export function ModelDrawer({
               </button>
             );
           })}
-          <span
-            className="ml-auto text-[11px]"
-            style={{ color: "var(--text-muted)" }}
-          >
-            {local.length} 个模型
-          </span>
+          {/* 模型数量只在模型页有意义，其他页不占位置 */}
+          {tab === "models" && (
+            <span
+              className="ml-auto text-[11px]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {local.length} 个模型
+            </span>
+          )}
         </div>
 
         <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
-          {/* 通用：只剩系统信息（硬件 + 存储）。偏好与引擎参数都在「引擎」页。 */}
-          {tab === "engine" && (
-          <section className="mb-4">
-            <div className="section-title mb-1.5">空闲释放</div>
-
-            <div className="flex items-center gap-2 text-[12px]">
-              <span className="w-[64px] shrink-0" style={{ color: "var(--text-muted)" }}>
-                释放时机
-              </span>
-              <Select
-                className="min-w-0 flex-1"
-                size="sm"
-                value={settings?.ttlSecs ?? DEFAULT_TTL_SECS}
-                options={ttlOptionsWith(settings?.ttlSecs ?? DEFAULT_TTL_SECS)}
-                onChange={(v) => changeTtl(v)}
-                title="模型空闲多久后自动卸载，释放显存"
-              />
-            </div>
-
-            <p className="m-0 mt-1 text-[11px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
-              模型闲置后自动卸载，把显存还给前台程序；引擎空壳不退出，下次请求会重新拉起模型。
-            </p>
-          </section>
-          )}
-
-          {/* 启动：预加载模型（默认关，显式开启才生效） */}
-          {tab === "engine" && (
-          <section className="mb-4">
-            <div className="section-title mb-1.5">预加载</div>
-
-            {/*
-              用浅底卡片收住这一项，和下方「推理引擎」保持一致。
-              裸行 + 右侧开关会让中间留出一大段空白，看起来像没画完。
-            */}
-            <div
-              className="rounded-[10px] border p-2.5"
-              style={{
-                background: "var(--surface-muted)",
-                borderColor: "var(--border)",
-              }}
-            >
-              <div className="flex items-center gap-2 text-[12px]">
-                <span>启动时预加载模型</span>
-                <span className="ml-auto">
-                  <Switch
-                    checked={settings?.preload ?? false}
-                    onChange={(v) => void togglePreload(v)}
-                    label="启动时预加载模型"
-                  />
-                </span>
-              </div>
-
-              <p
-                className="m-0 mt-1 text-[11px] leading-relaxed"
-                style={{ color: "var(--text-muted)" }}
-              >
-                首次翻译几乎立即；启动会多几秒并占用显存，下次启动生效。
-              </p>
-
-              {/* 多个模型时让用户明确选；只有一个就直说，不摆一个假下拉 */}
-              {settings?.preload && local.length > 1 && (
-                <div className="mt-2 flex items-center gap-2 text-[12px]">
-                  <span
-                    className="w-[64px] shrink-0"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    预加载模型
-                  </span>
-                  <Select
-                    className="min-w-0 flex-1"
-                    size="sm"
-                    value={preloadId}
-                    options={local.map((m) => ({ value: m.id, label: m.id }))}
-                    onChange={(v) => void changePreloadModel(v)}
-                    title="启动时预加载哪个模型"
-                  />
-                </div>
-              )}
-
-              {settings?.preload && local.length === 1 && (
-                <div className="mt-2 flex items-center gap-2 text-[12px]">
-                  <span
-                    className="w-[64px] shrink-0"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    预加载
-                  </span>
-                  <span className="min-w-0 flex-1 truncate" title={local[0].id}>
-                    {local[0].id}
-                  </span>
-                </div>
-              )}
-
-              {settings?.preload && local.length === 0 && (
-                <p
-                  className="m-0 mt-2 text-[11px]"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  模型目录里还没有 .gguf 文件
-                </p>
-              )}
-            </div>
-          </section>
-          )}
-
-          {/* 硬件与存储属于系统信息，不是引擎配置，留在「通用」。 */}
+          {/* 常规：先放打开设置就想看的信息（硬件、存储），偏好的窗口行为放最后。 */}
           {tab === "general" && (
             <HardwareStatus
               freeVramMb={freeVram}
@@ -1185,154 +1095,212 @@ export function ModelDrawer({
           {tab === "general" && <StorageInfo refreshToken={engineToken} />}
 
           {tab === "general" && (
-            <section className="mb-4">
-              <div className="section-title mb-1.5">窗口行为</div>
-
-              <div className="flex items-center gap-2 text-[12px]">
-                <span
-                  className="w-[64px] shrink-0"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  关闭窗口
-                </span>
-                <Select
-                  className="min-w-0 flex-1"
-                  size="sm"
-                  value={settings?.closeBehavior ?? "ask"}
-                  options={CLOSE_OPTIONS}
-                  onChange={(v) => changeCloseBehavior(v)}
-                  title="点窗口关闭按钮时的行为"
-                />
-              </div>
-
-              <p
-                className="m-0 mt-1 text-[11px] leading-relaxed"
-                style={{ color: "var(--text-muted)" }}
+            <Section
+              title="窗口行为"
+              description="点关闭按钮时的默认动作；在关闭确认框里勾选「不再询问」也会写到这里。"
+            >
+              <div
+                className="rounded-[10px] border px-3"
+                style={{
+                  background: "var(--surface-muted)",
+                  borderColor: "var(--border)",
+                }}
               >
-                选「后台运行」后窗口收进系统托盘，推理进程继续待命，
-                可从托盘菜单恢复或退出。
-              </p>
-            </section>
+                <SettingRow label="关闭窗口">
+                  <Select
+                    className="w-full"
+                    size="sm"
+                    value={settings?.closeBehavior ?? "ask"}
+                    options={CLOSE_OPTIONS}
+                    onChange={(v) => changeCloseBehavior(v)}
+                    title="点窗口关闭按钮时的行为"
+                  />
+                </SettingRow>
+              </div>
+            </Section>
           )}
 
           {tab === "engine" && (
-          <section className="mb-4">
-            <div className="section-title mb-1.5">推理档位</div>
-
-            <div className="flex items-center gap-2 text-[12px]">
-              <span className="w-[64px] shrink-0" style={{ color: "var(--text-muted)" }}>
-                层数
-              </span>
-              <Select
-                className="min-w-0 flex-1"
-                size="sm"
-                value={settings?.gpuLayers ?? 1001}
-                options={LAYER_OPTIONS}
-                onChange={(v) => changeLayers(v)}
-                title="给 GPU 分配多少层，自动档按空闲显存估算"
-              />
-            </div>
-
-            <p className="m-0 mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-              {settings?.gpuLayers === 1001
-                ? "自动档按模型体积与当前可用显存分配层数。"
-                : "固定层数不会随模型变化；显存放不下时会加载失败。"}
-            </p>
-
-            <div className="mt-2 flex items-center gap-2">
-              <button
-                className={btnClass}
-                style={btnStyle}
-                onClick={restart}
-                disabled={busy === "restart"}
+            <Section
+              title="运行参数"
+              description="释放时机立即生效；GPU 层数需重启引擎，预加载在下次启动生效。"
+            >
+              <div
+                className="rounded-[10px] border px-3"
+                style={{
+                  background: "var(--surface-muted)",
+                  borderColor: "var(--border)",
+                }}
               >
-                {busy === "restart" ? "重启中…" : "重启引擎"}
-              </button>
-              <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                {needsRestart ? "上下文已改，重启后生效" : "档位改动后需重启生效"}
-              </span>
-            </div>
-          </section>
-          )}
-
-          {tab === "engine" && engineVersion && (
-            <section className="mb-4">
-              <div className="flex items-baseline gap-2">
-                <span className="section-title">引擎版本</span>
-                <span
-                  className="text-[10px]"
-                  style={{ color: "var(--text-muted)" }}
+                <SettingRow
+                  label="释放时机"
+                  hint="模型闲置后自动释放显存；引擎保持待命，下次请求会重新加载模型。"
                 >
-                  决定「下载引擎」装哪个版本
-                </span>
+                  <Select
+                    className="w-full"
+                    size="sm"
+                    value={settings?.ttlSecs ?? DEFAULT_TTL_SECS}
+                    options={ttlOptionsWith(settings?.ttlSecs ?? DEFAULT_TTL_SECS)}
+                    onChange={(v) => changeTtl(v)}
+                    title="模型空闲多久后自动卸载，释放显存"
+                  />
+                </SettingRow>
+
+                <SettingRow
+                  divider
+                  label="GPU 层数"
+                  hint={
+                    settings?.gpuLayers === 1001
+                      ? "自动档按模型体积与当前可用显存分配层数。"
+                      : "固定层数不会随模型变化；显存放不下时会加载失败。"
+                  }
+                >
+                  <Select
+                    className="w-full"
+                    size="sm"
+                    value={settings?.gpuLayers ?? 1001}
+                    options={LAYER_OPTIONS}
+                    onChange={(v) => changeLayers(v)}
+                    title="给 GPU 分配多少层，自动档按空闲显存估算"
+                  />
+                </SettingRow>
               </div>
 
-              <div className="mt-1.5 flex items-center gap-2 text-[12px]">
-                <span
-                  className="w-[64px] shrink-0"
+              <div
+                className="mt-3 rounded-[10px] border p-2.5"
+                style={{
+                  background: "var(--surface-muted)",
+                  borderColor: "var(--border)",
+                }}
+              >
+                <div className="flex items-center gap-2 text-[12px]">
+                  <span>启动时预加载模型</span>
+                  <span className="ml-auto">
+                    <Switch
+                      checked={settings?.preload ?? false}
+                      onChange={(v) => void togglePreload(v)}
+                      label="启动时预加载模型"
+                    />
+                  </span>
+                </div>
+
+                <p
+                  className="m-0 mt-1 text-[11px] leading-relaxed"
                   style={{ color: "var(--text-muted)" }}
                 >
-                  来源
-                </span>
-                <Select
-                  className="min-w-0 flex-1"
-                  size="sm"
-                  value={engineVersion.channel}
-                  options={versionOptions}
-                  onChange={(v) => changeEngineChannel(v)}
-                  title="下载引擎时使用的版本来源"
-                />
-              </div>
+                  首次翻译几乎立即；启动会多几秒并占用显存，下次启动生效。
+                </p>
 
-              {engineVersion.channel === "manual" && (
-                <div className="mt-1.5 flex items-center gap-2 text-[12px]">
-                  <span
-                    className="w-[64px] shrink-0"
+                {settings?.preload && local.length > 1 && (
+                  <FieldRow label="预加载模型" className="mt-2">
+                    <Select
+                      className="min-w-0"
+                      size="sm"
+                      value={preloadId}
+                      options={local.map((m) => ({ value: m.id, label: m.id }))}
+                      onChange={(v) => void changePreloadModel(v)}
+                      title="启动时预加载哪个模型"
+                    />
+                  </FieldRow>
+                )}
+
+                {settings?.preload && local.length === 1 && (
+                  <FieldRow label="预加载模型" className="mt-2">
+                    <span className="block truncate" title={local[0].id}>
+                      {local[0].id}
+                    </span>
+                  </FieldRow>
+                )}
+
+                {settings?.preload && local.length === 0 && (
+                  <p
+                    className="m-0 mt-2 text-[11px]"
                     style={{ color: "var(--text-muted)" }}
                   >
-                    构建号
-                  </span>
-                  <input
-                    className="field min-w-0 flex-1 px-2 py-1 text-[12px]"
-                    value={manualTag}
-                    onChange={(e) => setManualTag(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void saveManualTag();
-                    }}
-                    placeholder="例如 b12858"
-                    aria-label="手动版本号"
-                  />
-                  <button
-                    className={btnClass}
-                    style={btnStyle}
-                    onClick={() => void saveManualTag()}
-                    disabled={busy !== ""}
-                  >
-                    保存
-                  </button>
-                </div>
-              )}
+                    模型目录里还没有 .gguf 文件
+                  </p>
+                )}
+              </div>
 
-              <p
-                className="m-0 mt-1 text-[11px] leading-relaxed"
-                style={{ color: "var(--text-muted)" }}
-              >
-                {versionHint}
-              </p>
-            </section>
+              <div className="mt-3 flex items-center gap-2">
+                <Button
+                  size="sm"
+                  onClick={restart}
+                  disabled={busy === "restart"}
+                >
+                  {busy === "restart" ? "重启中…" : "重启引擎"}
+                </Button>
+                <span
+                  className="text-[11px]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {needsRestart
+                    ? "有参数已修改，重启后生效"
+                    : "修改 GPU 层数或上下文后需重启生效"}
+                </span>
+              </div>
+            </Section>
           )}
 
           {tab === "engine" && (
-          <section className="mb-4">
-            <div className="flex items-baseline gap-2">
-              <span className="section-title">推理引擎</span>
-              <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                可下载官方运行时，或指定本机已有的 llama-server
-              </span>
-            </div>
+          <Section
+            title="推理引擎"
+            description="下载官方运行时，或指定本机已有的 llama-server。"
+          >
+            {engineVersion && (
+              <div
+                className="mb-2 rounded-[10px] border px-3"
+                style={{
+                  background: "var(--surface-muted)",
+                  borderColor: "var(--border)",
+                }}
+              >
+                <SettingRow label="版本来源" hint={versionHint}>
+                  <Select
+                    className="w-full"
+                    size="sm"
+                    value={engineVersion.channel}
+                    options={versionOptions}
+                    onChange={(v) => changeEngineChannel(v)}
+                    title="下载引擎时使用的版本来源"
+                  />
+                </SettingRow>
+
+                {engineVersion.channel === "manual" && (
+                  <div
+                    className="flex items-center gap-1.5 border-t py-2.5"
+                    style={{ borderColor: "var(--border)" }}
+                  >
+                    <span
+                      className="w-16 shrink-0 text-[12px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      构建号
+                    </span>
+                    <input
+                      className="field min-w-0 flex-1 px-2 py-1 text-[12px]"
+                      value={manualTag}
+                      onChange={(e) => setManualTag(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void saveManualTag();
+                      }}
+                      placeholder="例如 b12858"
+                      aria-label="手动版本号"
+                    />
+                    <Button
+                      size="sm"
+                      onClick={() => void saveManualTag()}
+                      disabled={busy !== ""}
+                    >
+                      保存
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div
-              className="mt-1.5 rounded-[10px] border p-2.5"
+              className="rounded-[10px] border p-2.5"
               style={{
                 background: "var(--surface-muted)",
                 borderColor: "var(--border)",
@@ -1384,7 +1352,7 @@ export function ModelDrawer({
                       className="m-0 mt-0.5 text-[11px]"
                       style={{ color: "var(--brand-text)" }}
                     >
-                      将覆盖安装，约 12–31 MB（视平台） · 再点一次确认（5 秒后自动取消）
+                      将覆盖当前引擎（约 31 MB，macOS 约 12 MB）。再点一次确认，5 秒后自动取消。
                     </p>
                   ) : (
                     <p
@@ -1400,15 +1368,12 @@ export function ModelDrawer({
               )}
 
               {probeMsg && (
-                <p
-                  className="m-0 mt-1.5 text-[11px] leading-relaxed"
-                  style={{
-                    color: probeMsg.ok ? "var(--brand-text)" : "var(--danger)",
-                  }}
+                <Alert
+                  tone={probeMsg.ok ? "success" : "error"}
+                  className="mt-2"
                 >
-                  {probeMsg.ok ? "✓ " : "✗ "}
                   {probeMsg.detail}
-                </p>
+                </Alert>
               )}
 
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -1426,8 +1391,9 @@ export function ModelDrawer({
                   一致，既不会闪，也不会让下面的元素跳一下。
                 */}
                 {runtimeLoaded ? (
-                  <button
-                    className={btnClass}
+                  <Button
+                    size="sm"
+                    variant={runtime?.installed ? "secondary" : "primary"}
                     style={
                       confirmReinstall
                         ? {
@@ -1437,19 +1403,13 @@ export function ModelDrawer({
                             color: "var(--brand-text)",
                             borderColor: "var(--brand)",
                           }
-                        : runtime?.installed
-                          ? btnStyle
-                          : {
-                              background: "var(--accent-btn)",
-                              color: "var(--accent-btn-text)",
-                              border: "none",
-                            }
+                        : undefined
                     }
                     onClick={downloadEngine}
                     disabled={busy !== ""}
                     title={
                       confirmReinstall
-                        ? "再点一次即开始重新下载并覆盖安装（约 12–31 MB，视平台）"
+                        ? "再点一次即开始重新下载并覆盖安装（约 12–31 MB）"
                         : runtime?.installed
                           ? "重新下载并覆盖当前引擎。引擎损坏时可用它修复"
                           : "从官方或加速镜像下载 llama.cpp 运行时（Windows/Linux 为 Vulkan，macOS 为 Metal/CPU；约 12–31 MB）"
@@ -1462,7 +1422,7 @@ export function ModelDrawer({
                         : runtime?.installed
                           ? "重新下载"
                           : "下载引擎"}
-                  </button>
+                  </Button>
                 ) : (
                   <span aria-hidden style={{ display: "inline-block", height: 28, width: 72 }} />
                 )}
@@ -1481,7 +1441,6 @@ export function ModelDrawer({
                   onScan={() => void scanEngines()}
                   scanLabel={busy === "engine" ? "扫描中…" : "扫描本机"}
                   className={btnClass}
-                  style={btnStyle}
                 />
               </div>
 
@@ -1510,18 +1469,11 @@ export function ModelDrawer({
                         : ""}
                     </span>
                   </div>
-                  <div
-                    className="h-1.5 overflow-hidden rounded-full"
-                    style={{ background: "var(--surface)" }}
-                  >
-                    <div
-                      className="h-full rounded-full transition-[width] duration-200"
-                      style={{
-                        width: `${dlProgress.percent}%`,
-                        background: "var(--brand)",
-                      }}
-                    />
-                  </div>
+                  <Progress
+                    value={dlProgress.percent}
+                    label="引擎下载进度"
+                    height={6}
+                  />
                   {(engineSpeedText || engineEtaText) && (
                     <div
                       className="mt-1 text-[10px] tabular-nums"
@@ -1553,23 +1505,8 @@ export function ModelDrawer({
                             <span className="min-w-0 flex-1 truncate text-[12px]">
                               {d.label}
                             </span>
-                            <span
-                              className="shrink-0 rounded px-1 py-0.5 text-[10px]"
-                              style={{
-                                background: "var(--brand-soft)",
-                                color: "var(--brand-text)",
-                              }}
-                            >
-                              {d.backend}
-                            </span>
-                            {current && (
-                              <span
-                                className="shrink-0 text-[10px]"
-                                style={{ color: "var(--brand-text)" }}
-                              >
-                                当前
-                              </span>
-                            )}
+                            <Badge tone="brand">{d.backend}</Badge>
+                            {current && <Badge tone="neutral">当前</Badge>}
                           </span>
                           <span
                             className="mt-0.5 block truncate text-[10px]"
@@ -1584,8 +1521,7 @@ export function ModelDrawer({
                 </ul>
               )}
             </div>
-
-          </section>
+          </Section>
           )}
 
           {/*
@@ -1604,59 +1540,36 @@ export function ModelDrawer({
 
           {tab === "models" && (
           <>
-          {/* 术语表 */}
-          <section className="mb-4">
-            <div className="mb-1.5 flex items-baseline gap-2">
-              <span className="section-title">术语表</span>
-              <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                每行一条：原文=译文
-              </span>
-            </div>
-
-            <textarea
-              className="field h-24 w-full resize-none p-2 text-[12px]"
-              placeholder={"API=接口\nLLM=大语言模型"}
-              value={glossaryText}
-              onChange={(e) => {
-                setGlossaryText(e.target.value);
-                setGlossarySaved(false);
-              }}
-            />
-
-            <div className="mt-1.5 flex items-center gap-2">
-              <button className={btnClass} style={btnStyle} onClick={saveGlossary}>
-                保存术语表
-              </button>
-              {glossarySaved && (
-                <span className="text-[11px]" style={{ color: "var(--brand-text)" }}>
-                  已保存
-                </span>
-              )}
-            </div>
-          </section>
-
           {/* 模型目录 */}
-          <div className="mb-3">
-            <div className="section-title mb-1">模型目录</div>
-            <div className="flex items-center gap-2">
+          <Section
+            title="模型目录"
+            description="把 .gguf 文件放在这里；支持两层子目录，修改后会自动重新扫描。"
+          >
+            <div
+              className="flex items-center gap-2 rounded-[10px] border p-2.5"
+              style={{
+                background: "var(--surface-muted)",
+                borderColor: "var(--border)",
+              }}
+            >
               <span
                 className="min-w-0 flex-1 truncate text-[12px]"
                 title={settings?.modelsDir}
               >
                 {settings?.modelsDir ?? "—"}
               </span>
-              <button
-                className={btnClass}
-                style={btnStyle}
+              <Button
+                size="sm"
                 onClick={() => openModelsDir()}
+                title="打开模型目录"
               >
                 打开
-              </button>
-              <button className={btnClass} style={btnStyle} onClick={changeDir}>
-                切换
-              </button>
+              </Button>
+              <Button size="sm" onClick={changeDir} title="更换模型目录">
+                更换
+              </Button>
             </div>
-          </div>
+          </Section>
 
           {/* 推荐模型下载。**有模型时默认收起，没有模型时自动展开**。
 
@@ -1673,10 +1586,7 @@ export function ModelDrawer({
 
               标题行做成整行可点，不是只有一个小三角——点击区域小是
               "看起来像标题、其实是按钮"这类问题的常见来源。 */}
-          <div
-            className="mt-4 border-t pt-3"
-            style={{ borderColor: "var(--border)" }}
-          >
+          <div className="mb-6">
             <button
               className="btn flex w-full items-center gap-2 rounded-md px-1 py-0.5"
               style={{ background: "transparent", color: "var(--text)" }}
@@ -1684,27 +1594,29 @@ export function ModelDrawer({
               aria-expanded={presetExpanded}
               title={presetExpanded ? "收起推荐模型" : "展开推荐模型"}
             >
-              <span
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 24 24"
+                fill="none"
                 aria-hidden
-                style={{
-                  display: "inline-block",
-                  width: 0,
-                  height: 0,
-                  borderLeft: "3.5px solid transparent",
-                  borderRight: "3.5px solid transparent",
-                  borderTop: presetExpanded ? "none" : "4px solid currentColor",
-                  borderBottom: presetExpanded
-                    ? "4px solid currentColor"
-                    : "none",
-                  opacity: 0.5,
-                }}
-              />
+                className="shrink-0 opacity-50 transition-transform"
+                style={{ transform: presetExpanded ? "rotate(90deg)" : "none" }}
+              >
+                <path
+                  d="m9 6 6 6-6 6"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
               <span className="section-title">推荐模型</span>
               <span
                 className="text-[10px]"
                 style={{ color: "var(--text-muted)" }}
               >
-                已实测可用
+                官方推荐，已验证兼容
               </span>
               {/* 收起时把"还有几个没下"透出来，别让人忘了这儿有东西 */}
               {!presetExpanded && (
@@ -1740,34 +1652,29 @@ export function ModelDrawer({
           </div>
 
           {/* 模型列表（单列） */}
-          <div className="mb-1 mt-4 flex items-center gap-2">
-            <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-              共 {local.length} 个模型
-            </span>
-            <div className="ml-auto flex items-center gap-2">
-              <button
-                className={btnClass}
-                style={btnStyle}
-                onClick={releaseAll}
-                disabled={busy === "release" || residentCount === 0}
-                title={
-                  residentCount === 0
-                    ? "当前没有驻留模型"
-                    : "卸载所有驻留模型，把显存还给前台程序"
-                }
-              >
-                {busy === "release" ? "处理中…" : "一键让位"}
-              </button>
-              <button
-                className={btnClass}
-                style={btnStyle}
-                onClick={refresh}
-              >
-                刷新
-              </button>
-            </div>
-          </div>
-
+          <Section
+            title="本地模型"
+            description={`共 ${local.length} 个模型。修改上下文后需要重启引擎。`}
+            action={
+              <>
+                <Button
+                  size="sm"
+                  onClick={releaseAll}
+                  disabled={busy === "release" || residentCount === 0}
+                  title={
+                    residentCount === 0
+                      ? "当前没有驻留模型"
+                      : "卸载所有驻留模型，把显存还给前台程序"
+                  }
+                >
+                  {busy === "release" ? "处理中…" : "一键让位"}
+                </Button>
+                <Button size="sm" onClick={refresh}>
+                  刷新
+                </Button>
+              </>
+            }
+          >
           <ul className="m-0 flex list-none flex-col gap-2 p-0">
             {local.length === 0 && (
               <li className="text-[12px]" style={{ color: "var(--text-muted)" }}>
@@ -1777,7 +1684,7 @@ export function ModelDrawer({
 
             {local.map((m) => {
               const state = states[m.id] ?? "unloaded";
-              const { text, hot } = stateLabel(state);
+              const { text, hot } = stateBadge(state);
               const isPinned = pinned.includes(m.id);
               const working = state === "loading" || state === "unloading";
 
@@ -1792,12 +1699,12 @@ export function ModelDrawer({
                       kvShape: m.kvShape,
                     })
                   : null;
-              const fitColor =
+              const fitTone =
                 fit?.level === "green"
-                  ? "var(--brand-text)"
+                  ? ("brand" as const)
                   : fit?.level === "yellow"
-                    ? "var(--text-muted)"
-                    : "var(--danger)";
+                    ? ("warning" as const)
+                    : ("danger" as const);
               const fitLabel =
                 fit?.level === "green"
                   ? "可全速"
@@ -1808,7 +1715,7 @@ export function ModelDrawer({
               return (
                 <li
                   key={m.id}
-                  className="rounded-[10px] border p-2.5 transition-colors"
+                  className="rounded-[10px] border p-2.5"
                   style={{
                     background: "var(--surface-muted)",
                     borderColor: isPinned
@@ -1816,6 +1723,7 @@ export function ModelDrawer({
                       : "var(--border)",
                   }}
                 >
+                  {/* 第一行：名称 + 运行状态 */}
                   <div className="flex items-center gap-2">
                     <span
                       className="min-w-0 flex-1 truncate text-[13px] font-medium"
@@ -1823,50 +1731,47 @@ export function ModelDrawer({
                     >
                       {m.id}
                     </span>
-                    <span
-                      className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px]"
-                      style={{
-                        background: hot ? "var(--brand-soft)" : "transparent",
-                        color: hot ? "var(--brand-text)" : "var(--text-muted)",
-                        border: hot ? "none" : "1px solid var(--border)",
-                      }}
-                    >
-                      {text}
-                    </span>
+                    <Badge tone={hot ? "brand" : "neutral"}>{text}</Badge>
                   </div>
 
-                  {/* 家族与能力：用户放一堆模型时，这里能一眼看出谁能干什么。
-                      不可用模型（如 Seed-X）直接说明原因，别让他自己试出来。 */}
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  {/* 第二行：能力与兼容性。只放结论，解释进 title */}
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                     {m.family && m.family !== "通用" && (
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[10px]"
-                        style={{
-                          background:
-                            "color-mix(in srgb, var(--brand) 12%, transparent)",
-                          color: "var(--brand-text)",
-                        }}
+                      <Badge
+                        tone="brand"
                         title={`识别为 ${m.family} 家族，翻译时会用该家族的推荐调用方式`}
                       >
                         {m.family}
-                      </span>
+                      </Badge>
                     )}
                     {!m.unsupportedReason && (
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[10px]"
-                        style={{
-                          border: "1px solid var(--border)",
-                          color: "var(--text-muted)",
-                        }}
+                      <Badge
+                        tone="neutral"
                         title={
                           m.chatCapable
                             ? "翻译页、批量页、对话页都可以用"
                             : "只用于翻译与批量；对话页不显示（它会把提问本身翻译掉）"
                         }
                       >
-                        {m.chatCapable ? "翻译 + 对话" : "仅翻译"}
-                      </span>
+                        {m.chatCapable ? "可用于对话" : "仅翻译"}
+                      </Badge>
                     )}
+                    {!m.supportsThinking && (
+                      <Badge tone="neutral" title="对话页不会显示思考强度">
+                        不支持思考
+                      </Badge>
+                    )}
+                    {fit && fit.level !== "unknown" && (
+                      <Badge tone={fitTone} title={fit.text}>
+                        {fitLabel}
+                      </Badge>
+                    )}
+                    <span
+                      className="text-[11px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {m.sizeMb} MB
+                    </span>
                   </div>
 
                   {m.unsupportedReason && (
@@ -1878,62 +1783,42 @@ export function ModelDrawer({
                     </p>
                   )}
 
-                  <div className="mt-1 flex items-center gap-2">
-                    <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      {m.sizeMb} MB
+                  {/* 上下文：进程级参数；卸载按钮放在同一行右侧 */}
+                  <div className="mt-2 flex items-center gap-2 text-[11px]">
+                    <span
+                      className="shrink-0"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      上下文
                     </span>
-
-                    {fit && fit.level !== "unknown" && (
+                    <Select
+                      className="w-[92px] shrink-0"
+                      size="sm"
+                      value={m.ctxSize}
+                      options={ctxOptions(m).map((v) => ({
+                        value: v,
+                        label: String(v),
+                      }))}
+                      onChange={(v) => changeModelCtx(m, v)}
+                      title={
+                        m.trainedCtx
+                          ? `模型原生上限 ${m.trainedCtx}`
+                          : "未能从 GGUF 读出原生上限"
+                      }
+                    />
+                    {m.trainedCtx != null && (
                       <span
-                        className="inline-flex items-center gap-1 text-[11px]"
-                        style={{ color: fitColor }}
-                        data-fit={fit.level}
-                        title={fit.text}
+                        className="min-w-0 truncate"
+                        style={{ color: "var(--text-muted)" }}
+                        title={`模型原生上限 ${m.trainedCtx}`}
                       >
-                        <span
-                          className="inline-block h-1.5 w-1.5 rounded-full"
-                          style={{ background: fitColor }}
-                        />
-                        {fitLabel}
+                        上限 {m.trainedCtx}
                       </span>
                     )}
-
-                    {/* 能力开关：勾上就能进对话页。自动识别不准时用它改，
-                        不必去动模型文件名——这是识别的兜底。 */}
-                    <label
-                      className="ml-auto flex cursor-pointer items-center gap-1 text-[11px]"
-                      title={
-                        m.chatOverridden
-                          ? `已手动设置（自动判定为${m.chatAuto ? "可用" : "不可用"}），点击恢复自动`
-                          : `自动判定为${m.chatAuto ? "可用" : "不可用"}；手动改过之后以你为准`
-                      }
-                    >
-                      <input
-                        type="checkbox"
-                        checked={m.chatCapable}
-                        onChange={(e) => toggleChat(m.id, e.target.checked)}
-                        className="accent-[var(--brand)]"
-                      />
-                      对话
-                      {m.chatOverridden && (
-                        <span style={{ color: "var(--brand-text)" }}>·手动</span>
-                      )}
-                    </label>
-
-                    <label className="flex cursor-pointer items-center gap-1 text-[11px]">
-                      <input
-                        type="checkbox"
-                        checked={isPinned}
-                        onChange={(e) => togglePin(m.id, e.target.checked)}
-                        className="accent-[var(--brand)]"
-                      />
-                      常驻
-                    </label>
-
                     {(state === "loaded" || working) && (
-                      <button
-                        className={btnClass}
-                        style={btnStyle}
+                      <Button
+                        size="sm"
+                        className="ml-auto"
                         onClick={() => stopModel(m.id)}
                         disabled={busy === m.id}
                       >
@@ -1942,51 +1827,74 @@ export function ModelDrawer({
                           : state === "loading"
                             ? "停止加载"
                             : "卸载"}
-                      </button>
+                      </Button>
                     )}
                   </div>
 
-                  {/* 单个模型的上下文：进程级参数，只能在这里改；
-                      思考强度在对话页输入区选，不在这里重复一份 */}
-                  <div className="mt-1.5 flex items-center gap-1.5 text-[11px]">
-                    <span className="shrink-0" style={{ color: "var(--text-muted)" }}>
-                      上下文
-                    </span>
-                    <Select
-                      className="min-w-0 flex-1"
-                      size="sm"
-                      value={m.ctxSize}
-                      options={ctxOptions(m).map((v) => ({ value: v, label: String(v) }))}
-                      onChange={(v) => changeModelCtx(m, v)}
+                  {/* 能力开关：与预加载一样用 Switch，不再混用原生 checkbox */}
+                  <div className="mt-2 flex items-center gap-3 text-[11px]">
+                    <label
+                      className="flex cursor-pointer items-center gap-1"
                       title={
-                        m.trainedCtx
-                          ? `模型原生上限 ${m.trainedCtx}`
-                          : "未能从 GGUF 读出原生上限"
+                        m.chatOverridden
+                          ? `已手动设置（自动判定为${m.chatAuto ? "可用" : "不可用"}），点击恢复自动`
+                          : `自动判定为${m.chatAuto ? "可用" : "不可用"}；手动改过之后以你为准`
                       }
-                    />
+                    >
+                      <Switch
+                        checked={m.chatCapable}
+                        onChange={(v) => toggleChat(m.id, v)}
+                        label={`${m.id} 可用于对话`}
+                      />
+                      可用于对话
+                      {m.chatOverridden && (
+                        <span style={{ color: "var(--brand-text)" }}>手动</span>
+                      )}
+                    </label>
+
+                    <label
+                      className="flex cursor-pointer items-center gap-1"
+                      title="常驻模型不会被空闲释放"
+                    >
+                      <Switch
+                        checked={isPinned}
+                        onChange={(v) => togglePin(m.id, v)}
+                        label={`${m.id} 常驻`}
+                      />
+                      常驻
+                    </label>
                   </div>
-
-                  {!m.supportsThinking && (
-                    <p
-                      className="m-0 mt-1 text-[10px]"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      该模型不支持思考，对话页不会显示思考强度
-                    </p>
-                  )}
-
-                  {m.trainedCtx != null && (
-                    <p
-                      className="m-0 mt-1 text-[10px]"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      原生上下文 {m.trainedCtx}
-                    </p>
-                  )}
                 </li>
               );
             })}
           </ul>
+          </Section>
+
+          <Section
+            title="术语表"
+            description="每行一条：原文=译文。保存后对新翻译生效。"
+          >
+            <textarea
+              className="field h-24 w-full resize-none p-2 text-[12px]"
+              placeholder={"API=接口\nLLM=大语言模型"}
+              value={glossaryText}
+              onChange={(e) => {
+                setGlossaryText(e.target.value);
+                setGlossarySaved(false);
+              }}
+            />
+
+            <div className="mt-2 flex items-center gap-2">
+              <Button size="sm" onClick={saveGlossary}>
+                保存术语表
+              </Button>
+              {glossarySaved && (
+                <span className="text-[11px]" style={{ color: "var(--brand-text)" }}>
+                  已保存
+                </span>
+              )}
+            </div>
+          </Section>
           </>
           )}
 
@@ -2002,35 +1910,19 @@ export function ModelDrawer({
             自动消失的时长按类型区分：错误留久一点（要读完），成功短一些。
             */}
           {(error || notice) && (
-            <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10">
-              <div
-                className="popover pointer-events-auto flex items-start gap-2 px-3 py-2 text-[12px]"
-                style={{
-                  background: "var(--surface)",
-                  borderColor: error ? "var(--danger)" : "var(--border-strong)",
-                  color: error ? "var(--danger)" : "var(--text)",
-                }}
-                role={error ? "alert" : "status"}
-              >
-                <span className="min-w-0 flex-1 whitespace-pre-line break-words">
-                  {error || notice}
-                </span>
-                <button
-                  className="btn -mr-1 shrink-0 rounded px-1 text-[14px] leading-none"
-                  style={{
-                    background: "transparent",
-                    color: "inherit",
-                    opacity: 0.6,
-                  }}
-                  onClick={() => {
+            <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 max-h-[40%] overflow-auto">
+              <div className="pointer-events-auto">
+                <Alert
+                  tone={error ? "error" : "success"}
+                  onClose={() => {
                     setError("");
                     setNotice("");
                   }}
-                  aria-label="关闭提示"
-                  title="关闭"
                 >
-                  ×
-                </button>
+                  <span className="whitespace-pre-line break-words">
+                    {error || notice}
+                  </span>
+                </Alert>
               </div>
             </div>
           )}

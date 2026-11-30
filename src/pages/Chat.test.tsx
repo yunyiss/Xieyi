@@ -890,4 +890,115 @@ describe("Chat", () => {
     // 摘要挂了，但对话仍然正常完成
     expect(screen.getAllByText("照样能答").length).toBeGreaterThan(0);
   }, 30000);
+
+  /** 会话列表随保存更新：模拟"聊过的会话会出现在历史里"。 */
+  function trackSaves(initial: Session[] = []) {
+    let listed = initial;
+    vi.mocked(ipc.listSessions).mockImplementation(async () => listed);
+    saveMock.mockImplementation(async (s) => {
+      listed = [s, ...listed.filter((x) => x.id !== s.id)];
+    });
+  }
+
+  /**
+   * 切到别的会话时，原会话的生成要继续跑；切回来要能看到实时内容，
+   * 并且能停止。之前 `busy` 是页面状态，切走就被清掉，生成也跟着丢了。
+   */
+  it("切回正在生成的会话能看到实时内容并可以停止", async () => {
+    trackSaves([
+      {
+        id: "saved",
+        title: "旧对话",
+        model: "demo.gguf",
+        updatedAt: 1,
+        messages: [
+          { id: "u1", role: "user", content: "旧问题" },
+          { id: "a1", role: "assistant", content: "旧回答" },
+        ],
+      },
+    ]);
+
+    let rejectChat: (e: Error) => void = () => {};
+    chatMock.mockImplementation(
+      () =>
+        new Promise<string>((_, reject) => {
+          rejectChat = reject;
+        }),
+    );
+    abortMock.mockImplementation(async () => {
+      rejectChat(new Error("已取消"));
+    });
+
+    await renderReady();
+    await sendText("新问题");
+    await waitFor(() => expect(chatMock).toHaveBeenCalled());
+    await waitFor(() => expect(streams.token).not.toBeNull());
+    act(() => streams.token?.({ requestId: "req-1", token: "半截" }));
+
+    // 切到历史会话：生成仍在后台跑，但当前界面不该被它影响
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("旧对话"));
+    expect(await screen.findByText("旧回答")).toBeInTheDocument();
+    expect(screen.queryByText("半截")).not.toBeInTheDocument();
+
+    // 切回来：已经流出的内容要接上，停止按钮可用
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("新问题"));
+    expect(await screen.findByText("半截")).toBeInTheDocument();
+
+    const stop = screen.getByLabelText("停止");
+    expect(stop).toBeEnabled();
+    await user.click(stop);
+    expect(abortMock).toHaveBeenCalledWith("demo.gguf");
+    // 主动停止：半截内容保留并标成已停止，不弹错误
+    expect(
+      await screen.findByText("已停止，回复可能不完整"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  /** 会话列表里，正在后台生成的会话要有个状态点，否则用户以为它停了。 */
+  it("会话列表标出正在生成的会话", async () => {
+    trackSaves();
+    chatMock.mockImplementation(() => new Promise<string>(() => {}));
+
+    await renderReady();
+    await sendText("慢慢答");
+    await waitFor(() => expect(chatMock).toHaveBeenCalled());
+
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("对话历史"));
+
+    expect(await screen.findByTitle("正在生成")).toBeInTheDocument();
+  });
+
+  /**
+   * 后端一次只跑一个推理：别的会话在生成时，当前会话的发送要禁用。
+   * 强行发只会被 sendWith 挡回来，界面却已经插了一条永远等不到回复的占位。
+   */
+  it("另一会话生成中时，当前会话不能发送", async () => {
+    trackSaves([
+      {
+        id: "idle",
+        title: "空闲会话",
+        model: "demo.gguf",
+        updatedAt: 1,
+        messages: [],
+      },
+    ]);
+    chatMock.mockImplementation(() => new Promise<string>(() => {}));
+
+    await renderReady();
+    await sendText("生成中");
+    await waitFor(() => expect(chatMock).toHaveBeenCalled());
+
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("空闲会话"));
+
+    const send = screen.getByLabelText("发送");
+    expect(send).toBeDisabled();
+    expect(send.getAttribute("title")).toContain("另一个会话");
+  });
 });

@@ -376,14 +376,14 @@ describe("ModelDrawer · 设置读写", () => {
    *
    * 变异验证：把硬件探测移回 `HardwareStatus` 的 `useEffect`，本测试失败。
    */
-  it("切走再切回「通用」不会重新探测硬件", async () => {
+  it("切走再切回「常规」不会重新探测硬件", async () => {
     const user = userEvent.setup();
     renderDrawer();
 
     await waitFor(() => expect(ipc.probeTotalVram).toHaveBeenCalledTimes(1));
 
     await user.click(screen.getByRole("tab", { name: "引擎" }));
-    await user.click(screen.getByRole("tab", { name: "通用" }));
+    await user.click(screen.getByRole("tab", { name: "常规" }));
 
     // 数值立即在（父级状态还在），且没有再探测一次
     expect(await screen.findByText("8.0 GB · 可用未知")).toBeInTheDocument();
@@ -682,9 +682,8 @@ describe("ModelDrawer · 设置读写", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/解压失败/);
 
-    // 承载它的外层必须是绝对定位
-    const floating = alert.parentElement as HTMLElement;
-    expect(floating.className).toMatch(/\babsolute\b/);
+    // 承载它的外层必须是绝对定位（脱离滚动内容，滚到哪都看得见）
+    expect(alert.closest("div.absolute")).not.toBeNull();
   });
 
   /** 浮条能手动关掉。 */
@@ -716,7 +715,7 @@ describe("ModelDrawer · 设置读写", () => {
     expect(screen.queryByText(/从 GitHub 下载/)).toBeNull();
 
     // 切到「下载源」页签
-    await userEvent.click(screen.getByText("下载源"));
+    await userEvent.click(screen.getByText("下载"));
 
     // 两类都在，且标题与说明能让人分清哪块管什么。
     //
@@ -735,7 +734,7 @@ describe("ModelDrawer · 设置读写", () => {
     // 默认首选魔搭（国内快），但海外用户可能连不上。
     // 留一个手选 HuggingFace 的出口，比让人卡住强。
     renderDrawer();
-    await userEvent.click(screen.getByText("下载源"));
+    await userEvent.click(screen.getByText("下载"));
 
     await waitFor(() => {
       expect(ipc.getDownloadSourceConfig).toHaveBeenCalledWith("model");
@@ -748,7 +747,7 @@ describe("ModelDrawer · 设置读写", () => {
     renderDrawer({ open: false });
     // 抽屉 unmount 后不应有可交互的设置项
     await waitFor(() => {
-      expect(screen.queryByText(/通用/)).toBeNull();
+      expect(screen.queryByText(/常规/)).toBeNull();
     });
   });
 
@@ -766,7 +765,7 @@ describe("ModelDrawer · 设置读写", () => {
     );
     rerender(<ModelDrawer open onClose={() => {}} onChanged={() => {}} />);
 
-    expect(await screen.findByText(/通用/)).toBeInTheDocument();
+    expect(await screen.findByText(/常规/)).toBeInTheDocument();
   });
 
   /**
@@ -799,7 +798,7 @@ describe("ModelDrawer · 设置读写", () => {
     ]);
 
     renderDrawer();
-    await user.click(await screen.findByRole("tab", { name: /模型与术语/ }));
+    await user.click(await screen.findByRole("tab", { name: "模型" }));
 
     // 收起状态下：标题在，卡片**不可见**
     //
@@ -845,7 +844,7 @@ describe("ModelDrawer · 设置读写", () => {
     ]);
 
     renderDrawer();
-    await user.click(await screen.findByRole("tab", { name: /模型与术语/ }));
+    await user.click(await screen.findByRole("tab", { name: "模型" }));
 
     // 等模型列表读完（空数组）后自动展开
     await waitFor(() => {
@@ -870,7 +869,7 @@ describe("ModelDrawer · 设置读写", () => {
     renderDrawer();
 
     // 模型列表不在默认的「通用」页，要先切过去
-    await user.click(await screen.findByRole("tab", { name: /模型与术语/ }));
+    await user.click(await screen.findByRole("tab", { name: "模型" }));
 
     await waitFor(() => {
       expect(screen.getByText(/Hy-MT2-1.8B-Q8_0/)).toBeInTheDocument();
@@ -882,7 +881,7 @@ describe("ModelDrawer · 设置读写", () => {
     renderDrawer();
 
     // 切到「模型与术语」页
-    const tab = await screen.findByRole("tab", { name: /模型与术语/ });
+    const tab = await screen.findByRole("tab", { name: "模型" });
     await user.click(tab);
 
     const box = await screen.findByPlaceholderText(/API=接口/);
@@ -904,7 +903,7 @@ describe("ModelDrawer · 设置读写", () => {
     const user = userEvent.setup();
     renderDrawer();
 
-    const tab = await screen.findByRole("tab", { name: /模型与术语/ });
+    const tab = await screen.findByRole("tab", { name: "模型" });
     await user.click(tab);
     const box = await screen.findByPlaceholderText(/API=接口/);
     await user.clear(box);
@@ -934,7 +933,7 @@ describe("ModelDrawer · 设置读写", () => {
     const user = userEvent.setup();
     renderDrawer();
 
-    await user.click(await screen.findByRole("tab", { name: /模型与术语/ }));
+    await user.click(await screen.findByRole("tab", { name: "模型" }));
     expect(
       await screen.findByRole("button", { name: /一键让位/ }),
     ).toBeInTheDocument();
@@ -981,7 +980,7 @@ describe("ModelDrawer · 设置读写", () => {
 
     const user = userEvent.setup();
     renderDrawer();
-    await user.click(await screen.findByRole("tab", { name: /模型与术语/ }));
+    await user.click(await screen.findByRole("tab", { name: "模型" }));
 
     expect(await screen.findByText("可全速")).toBeInTheDocument();
     expect(screen.queryByText("部分内存")).toBeNull();

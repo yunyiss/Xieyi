@@ -111,3 +111,23 @@ describe("Tailwind 扫描范围", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+describe("按钮颜色的层叠", () => {
+  /**
+   * 全局 `button { color: inherit }` 必须放在 base 层。
+   *
+   * 它一旦留在层外（unlayered），优先级会高于 `@layer components` 里的
+   * `.btn[data-variant]`，把主按钮的文字颜色盖成 `inherit`：
+   * 浅色主题是深底深字、深色主题是浅底白字，两端都看不清。
+   */
+  it("全局 button 颜色在 base 层，且主按钮仍声明自己的文字色", () => {
+    const css = readFileSync(resolve(ROOT, "src/index.css"), "utf8");
+
+    expect(css).toMatch(
+      /@layer base\s*\{[\s\S]*?\bbutton\s*\{[\s\S]*?color:\s*inherit;/,
+    );
+    expect(css).toMatch(
+      /\.btn\[data-variant="primary"\]\s*\{[\s\S]*?color:\s*var\(--accent-btn-text\)/,
+    );
+  });
+});

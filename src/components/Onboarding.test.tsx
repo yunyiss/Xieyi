@@ -676,7 +676,7 @@ describe("Onboarding", () => {
     renderOnboarding();
 
     // 显示出残留大小（12 MB）
-    expect(await screen.findByText(/上次下载留下/)).toBeInTheDocument();
+    expect(await screen.findByText(/未完成下载/)).toBeInTheDocument();
     expect(screen.getByText(/11\.4 MB/)).toBeInTheDocument();
 
     const clear = screen.getByRole("button", { name: "清理" });
@@ -703,7 +703,7 @@ describe("Onboarding", () => {
     // 等引擎卡片渲染完（用引擎路径作为稳定锚点，
     // 标题「推理引擎」四个字在小窗口下可能与其他文本合并）
     await screen.findByText(/llama-server/);
-    expect(screen.queryByText(/上次下载留下/)).toBeNull();
+    expect(screen.queryByText(/未完成下载/)).toBeNull();
     expect(screen.queryByRole("button", { name: "清理" })).toBeNull();
   });
 
@@ -762,7 +762,7 @@ describe("Onboarding", () => {
 
     // 关键断言：提示出现了（说明 catch 里真的重新拉了状态）
     expect(
-      await screen.findByText(/上次下载留下/),
+      await screen.findByText(/未完成下载/),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "清理" })).toBeInTheDocument();
   });

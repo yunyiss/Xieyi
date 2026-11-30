@@ -22,6 +22,11 @@ import { useTauriEvent } from "../lib/useTauriEvent";
 import { EngineDropOverlay, EngineSelectMenu, useEngineDrop } from "./EngineSelect";
 import { formatEta, formatSpeed, useSpeed } from "../lib/useSpeed";
 import { computeReadiness } from "../lib/readiness";
+import { shortenPath } from "../lib/shortenPath";
+import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { Progress } from "./ui/Progress";
+import { Toast } from "./ui/Toast";
 import { formatBytes, PresetModels } from "./PresetModels";
 
 /**
@@ -72,57 +77,7 @@ function stageLabel(stage: RuntimeProgress["stage"]): string {
   }
 }
 
-/**
- * 把路径压成「开头…结尾」的形式，保住盘符和目录名。
- *
- * 直接用 CSS `truncate` 是**截尾**的，于是
- *   `C:\Users\wbai\Desktop\scratch-models`
- * 会显示成 `C:\Users\wbai\Desktop\sc`——恰恰把用户最需要辨认的
- * 目录名切没了。而 `direction: rtl` 那个经典技巧依赖浏览器把反斜杠
- * 当路径分隔符，Windows 路径上它并不认，不同 WebView 版本表现不一。
- *
- * 所以这里自己算，行为可预测：
- *   - 够短就原样返回
- *   - 太长就保留前 `head` 个字符 + `…` + 后 `tail` 个字符
- *     结尾留得比开头多：目录名比盘符更有辨识度
- *
- * 长度按**显示宽度**粗算：中日韩字符算 2，其余算 1。
- * 路径里通常没有中文，但用户名/目录名可能是中文，不区分会明显偏窄。
- */
-export function shortenPath(path: string, max = 44): string {
-  if (!path) return "";
-  const cellWidth = (c: string) => (c.codePointAt(0)! > 0x2e80 ? 2 : 1);
-  const width = (s: string) =>
-    [...s].reduce((w, c) => w + cellWidth(c), 0);
-  if (width(path) <= max) return path;
 
-  const chars = [...path];
-
-  // 结尾留得比开头多：目录名比盘符更有辨识度。
-  // 目标宽度按 6:4 分配，然后**按实际显示宽度**从两端往中间收——
-  // 不能按字符个数切，否则中文路径（每字占 2 格）会明显超宽。
-  const tailBudget = Math.floor(max * 0.6);
-  const headBudget = max - tailBudget - 1; // 减去省略号本身
-
-  let headW = 0;
-  let headEnd = 0;
-  while (headEnd < chars.length && headW + cellWidth(chars[headEnd]) <= headBudget) {
-    headW += cellWidth(chars[headEnd]);
-    headEnd += 1;
-  }
-
-  let tailW = 0;
-  let tailStart = chars.length;
-  while (
-    tailStart > headEnd &&
-    tailW + cellWidth(chars[tailStart - 1]) <= tailBudget
-  ) {
-    tailStart -= 1;
-    tailW += cellWidth(chars[tailStart]);
-  }
-
-  return `${chars.slice(0, headEnd).join("")}…${chars.slice(tailStart).join("")}`;
-}
 
 export function Onboarding({ onDone, onChanged }: Props) {
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
@@ -699,18 +654,11 @@ export function Onboarding({ onDone, onChanged }: Props) {
                     : ""}
                 </span>
               </div>
-              <div
-                className="h-1.5 overflow-hidden rounded-full"
-                style={{ background: "var(--surface-muted)" }}
-              >
-                <div
-                  className="h-full rounded-full transition-[width] duration-200"
-                  style={{
-                    width: `${progress.percent}%`,
-                    background: "var(--brand)",
-                  }}
-                />
-              </div>
+              <Progress
+                value={progress.percent}
+                label="引擎下载进度"
+                height={6}
+              />
               {(engineSpeedText || engineEtaText) && (
                 <div
                   className="mt-1 text-[11px] tabular-nums"
@@ -733,17 +681,14 @@ export function Onboarding({ onDone, onChanged }: Props) {
                 给了按钮反而让人以为点了能停。
               */}
               {progress.stage === "downloading" && (
-                <button
-                  className="btn mt-2 h-7 rounded-md border px-2 text-[11px]"
-                  style={{
-                    background: "transparent",
-                    borderColor: "var(--border)",
-                    color: "var(--text-muted)",
-                  }}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="mt-2"
                   onClick={() => void abortEngineDownload()}
                 >
                   取消下载
-                </button>
+                </Button>
               )}
             </div>
           ) : (
@@ -779,15 +724,13 @@ export function Onboarding({ onDone, onChanged }: Props) {
                             <span className="min-w-0 flex-1 truncate text-[12px]">
                               {d.label}
                             </span>
-                            <span
-                              className="shrink-0 rounded px-1.5 py-0.5 text-[10px]"
-                              style={{
-                                background: "var(--brand-soft)",
-                                color: "var(--brand-text)",
-                              }}
-                            >
-                              {d.backend}
-                            </span>
+                            <Badge tone="brand">{d.backend}</Badge>
+                          </span>
+                          <span
+                            className="mt-0.5 block truncate text-[10px]"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {d.version}
                           </span>
                         </button>
                       </li>
@@ -815,23 +758,15 @@ export function Onboarding({ onDone, onChanged }: Props) {
                   下载在前、「选择引擎」在后。同一种操作，两个入口长一样。
                 */}
                 {!hasDownloadedEngine && (
-                  <button
-                    className="btn h-8 rounded-lg border px-3 text-[12px]"
-                    style={
-                      engineReady
-                        ? btnStyle
-                        : {
-                            background: "var(--accent-btn)",
-                            color: "var(--accent-btn-text)",
-                            border: "none",
-                          }
-                    }
+                  <Button
+                    size="md"
+                    variant={engineReady ? "secondary" : "primary"}
                     onClick={download}
                     disabled={busy !== ""}
                     title="从 GitHub 下载 llama.cpp 推理引擎（约 12–31 MB，视平台）"
                   >
                     下载推理引擎…
-                  </button>
+                  </Button>
                 )}
                 <EngineSelectMenu
                   disabled={busy !== ""}
@@ -851,8 +786,7 @@ export function Onboarding({ onDone, onChanged }: Props) {
               >
                 下载的是 llama.cpp 官方预编译引擎：Windows/Linux 为 Vulkan 版
                 （约 31 MB），macOS 为 Metal/CPU 版（约 12 MB）。
-                如果本机已有 llama-server，用上面的候选即可；也可以点「选择引擎」
-                指定可执行文件或安装目录，或直接把它拖进窗口。
+                本机已有 llama-server 时，可直接从上面的候选选择，或拖进窗口。
               </p>
 
               {/* 当前生效的引擎路径：让用户确认选中的到底是哪个 */}
@@ -887,22 +821,19 @@ export function Onboarding({ onDone, onChanged }: Props) {
                   style={{ borderColor: "var(--border)" }}
                 >
                   <span style={{ color: "var(--text-muted)" }}>
-                    上次下载留下 {formatBytes(runtime!.partialBytes ?? 0)}
-                    ，下次会续传
+                    有 {formatBytes(runtime!.partialBytes ?? 0)} 未完成下载，
+                    将继续续传
                   </span>
-                  <button
-                    className="btn ml-auto h-6 rounded px-1.5 text-[11px]"
-                    style={{
-                      background: "transparent",
-                      border: "1px solid var(--border)",
-                      color: "var(--text-muted)",
-                    }}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="ml-auto"
                     onClick={clearRuntimePartial}
                     disabled={busy !== ""}
                     title="删掉这份半截包，释放磁盘空间"
                   >
                     清理
-                  </button>
+                  </Button>
                 </div>
               )}
             </>
@@ -1025,9 +956,8 @@ export function Onboarding({ onDone, onChanged }: Props) {
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  className="btn h-8 rounded-lg border px-3 text-[12px]"
-                  style={btnStyle}
+                <Button
+                  size="md"
                   onClick={pickDir}
                   disabled={busy !== ""}
                 >
@@ -1036,7 +966,7 @@ export function Onboarding({ onDone, onChanged }: Props) {
                     : modelsDirShown
                       ? "更换目录…"
                       : "选择模型目录…"}
-                </button>
+                </Button>
                 {/*
                   重启引擎是整段引导里唯一会让用户干等十几秒的操作，
                   必须把那十几秒说清楚，否则表现就是「点了没反应」。
@@ -1082,7 +1012,7 @@ export function Onboarding({ onDone, onChanged }: Props) {
                     className="text-[10px]"
                     style={{ color: "var(--text-muted)" }}
                   >
-                    已实测可用
+                    官方推荐，已验证兼容
                   </span>
                 </div>
                 <PresetModels mode="featured" onDownloaded={() => void onPresetDownloaded()} />
@@ -1093,53 +1023,13 @@ export function Onboarding({ onDone, onChanged }: Props) {
         </div>
         </div>
 
-        {/*
-          底部浮条：错误与中性提示共用。
-
-          做成不占布局的浮条（原来插在按钮上方，一出现就把「开始使用」
-          往下推，视觉重心跟着跳）。
-
-          ## 为什么分两种颜色
-          
-          取消下载不是错误。后端已经用独立的 `cancelled` 阶段把两者分开，
-          前端若一律染红，等于把那个区分抹平——用户主动点了取消，
-          却看到一条红色警告，观感是"我做错了什么"。
-
-          ## 为什么能手动关
-          
-          自动消失是 4 秒（提示）/ 8 秒（错误），但用户可能想立刻清掉
-          腾出视线。`pointer-events-auto` 只在浮条本身上开，外层保持
-          none，这样它不会挡住下面的按钮。
-        */}
+        {/* 底部浮条：与设置页共用 Toast；取消下载走 info，不染红 */}
         {notice && (
-          <div
-            className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4"
-            role={notice.kind === "error" ? "alert" : "status"}
-          >
-            <div
-              className="pointer-events-auto flex items-center gap-2 rounded-lg border px-3 py-2 text-[12px]"
-              style={{
-                background: "var(--surface)",
-                borderColor:
-                  notice.kind === "error" ? "var(--danger)" : "var(--border-strong)",
-                color:
-                  notice.kind === "error" ? "var(--danger)" : "var(--text-muted)",
-                boxShadow: "var(--shadow-2)",
-                maxWidth: 520,
-              }}
-            >
-              <span>{notice.text}</span>
-              <button
-                className="btn -mr-1 shrink-0 rounded px-1 text-[14px] leading-none"
-                style={{ background: "transparent", color: "inherit", opacity: 0.6 }}
-                onClick={dismissNotice}
-                title="关闭"
-                aria-label="关闭提示"
-              >
-                ×
-              </button>
-            </div>
-          </div>
+          <Toast
+            message={notice.text}
+            tone={notice.kind === "error" ? "error" : "info"}
+            onClose={dismissNotice}
+          />
         )}
 
         {/*
@@ -1148,22 +1038,15 @@ export function Onboarding({ onDone, onChanged }: Props) {
           描边既压住了视觉层级，又明确表达"这个能按"。
         */}
         <div className="flex items-center gap-2">
-          <button
-            className="btn h-10 flex-1 rounded-lg px-4 text-[13px] font-medium"
-            style={
-              allReady
-                ? { background: "var(--accent-btn)", color: "var(--accent-btn-text)", border: "none" }
-                : {
-                    background: "var(--surface)",
-                    color: "var(--text)",
-                    border: "1px solid var(--border-strong)",
-                  }
-            }
+          <Button
+            size="lg"
+            variant={allReady ? "primary" : "secondary"}
+            className="flex-1"
             onClick={onDone}
             title="随时可以进主界面，配置会保留"
           >
             {allReady ? "开始使用" : "稍后配置"}
-          </button>
+          </Button>
         </div>
 
         <p

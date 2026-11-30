@@ -83,8 +83,8 @@ export function QualityHint({
     <div
       className="mb-2.5 rounded-lg border px-3 py-2.5"
       style={{
-        background: "color-mix(in srgb, #f59e0b 7%, var(--surface))",
-        borderColor: "color-mix(in srgb, #f59e0b 28%, var(--border))",
+        background: "var(--warning-soft)",
+        borderColor: "var(--warning-border)",
       }}
     >
       <div className="flex items-start gap-2">
@@ -96,7 +96,7 @@ export function QualityHint({
           fill="none"
           aria-hidden
           className="mt-0.5 shrink-0"
-          style={{ color: "#b45309" }}
+          style={{ color: "var(--warning)" }}
         >
           <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.8" />
           <path
@@ -111,7 +111,7 @@ export function QualityHint({
         <div className="min-w-0 flex-1">
           <div
             className="text-[12px] font-medium"
-            style={{ color: "color-mix(in srgb, #b45309 85%, var(--text))" }}
+            style={{ color: "var(--warning)" }}
           >
             译文可能需要确认
           </div>
@@ -125,7 +125,9 @@ export function QualityHint({
             className="m-0 mt-0.5 text-[11px]"
             style={{ color: "var(--text-muted)" }}
           >
-            你仍可复制或编辑当前结果。
+            {onSendToChat
+              ? "可重新翻译，或转到对话继续调整。"
+              : "可重新翻译后再试一次。"}
           </p>
 
           <div className="mt-2 flex flex-wrap items-center gap-1.5">

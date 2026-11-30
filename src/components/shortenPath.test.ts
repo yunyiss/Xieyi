@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shortenPath } from "./Onboarding";
+import { shortenPath } from "../lib/shortenPath";
 
 /**
  * 路径省略的单元测试。

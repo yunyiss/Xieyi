@@ -1,4 +1,7 @@
 import type { MemoryInfo } from "../lib/ipc";
+import { Button } from "./ui/Button";
+import { Progress } from "./ui/Progress";
+import { Section } from "./ui/Section";
 
 /**
  * 「通用」页的硬件状态。
@@ -47,23 +50,7 @@ function usedPercent(total: number | null, available: number | null): number | n
   return Math.min(100, Math.round((used / total) * 100));
 }
 
-function Bar({ percent }: { percent: number }) {
-  return (
-    <div
-      className="mt-1.5 h-1.5 overflow-hidden rounded-full"
-      style={{ background: "var(--border)" }}
-      aria-hidden
-    >
-      <div
-        className="h-full rounded-full transition-[width] duration-200"
-        style={{
-          width: `${percent}%`,
-          background: "color-mix(in srgb, var(--brand) 60%, var(--border))",
-        }}
-      />
-    </div>
-  );
-}
+
 
 export function HardwareStatus({
   freeVramMb,
@@ -92,23 +79,19 @@ export function HardwareStatus({
         : `${gb(ram.totalMb)} · 可用 ${gb(ram.availableMb)}`;
 
   return (
-    <section className="mb-4">
-      <div className="mb-1.5 flex items-baseline gap-2">
-        <span className="section-title">硬件</span>
-        <button
-          className="btn ml-auto h-6 rounded-md border px-1.5 text-[10px] transition-colors disabled:opacity-50"
-          style={{
-            background: "var(--surface)",
-            borderColor: "var(--border)",
-            color: "var(--text-muted)",
-          }}
+    <Section
+      title="硬件"
+      action={
+        <Button
+          size="sm"
           onClick={onRedetect}
           disabled={loading}
           title="重新读取显存与内存"
         >
           {loading ? "检测中…" : "重新检测"}
-        </button>
-      </div>
+        </Button>
+      }
+    >
 
       <div
         className="rounded-[10px] border p-2.5"
@@ -136,7 +119,9 @@ export function HardwareStatus({
             </span>
           )}
         </div>
-        {vramPercent != null && <Bar percent={vramPercent} />}
+        {vramPercent != null && (
+          <Progress value={vramPercent} label="显存占用" className="mt-1.5" />
+        )}
 
         <div className="mt-2 flex items-baseline gap-2 text-[12px]">
           <span
@@ -157,7 +142,9 @@ export function HardwareStatus({
             </span>
           )}
         </div>
-        {ramPercent != null && <Bar percent={ramPercent} />}
+        {ramPercent != null && (
+          <Progress value={ramPercent} label="内存占用" className="mt-1.5" />
+        )}
 
         <p
           className="m-0 mt-1.5 text-[10px] leading-relaxed"
@@ -168,6 +155,6 @@ export function HardwareStatus({
             : "模型优先放显存；放不下的层会留在内存里由 CPU 跑，速度会下降。"}
         </p>
       </div>
-    </section>
+    </Section>
   );
 }

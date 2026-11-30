@@ -10,6 +10,10 @@ import {
   type CacheStatus,
   type RuntimeStatus,
 } from "../lib/ipc";
+import { Alert } from "./ui/Alert";
+import { Button } from "./ui/Button";
+import { Disclosure } from "./ui/Disclosure";
+import { Section } from "./ui/Section";
 
 /**
  * 「存储位置」区块：告诉用户各类文件到底在哪。
@@ -24,15 +28,6 @@ import {
  * 3. **模型目录不在数据目录里**（通常在别的盘），必须单独列，否则用户会
  *    以为模型也在这个根下面。
  */
-const btnClass =
-  "btn h-7 rounded-md border px-2 text-[11px] transition-colors disabled:opacity-50";
-
-const btnStyle = {
-  background: "var(--surface)",
-  borderColor: "var(--border)",
-  color: "var(--text)",
-};
-
 const mono = { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" };
 
 /**
@@ -138,8 +133,11 @@ export function StorageInfo({ refreshToken = 0 }: { refreshToken?: number }) {
   const webviewCache = isWindows ? "EBWebView" : "WebKitCache";
 
   return (
-    <div className="mb-3">
-      <div className="section-title mb-1">存储位置</div>
+    <>
+    <Section
+      title="存储位置"
+      description="配置、会话、日志与缓存都在这里；模型目录由你单独指定。"
+    >
       <div
         className="rounded-[10px] border p-2.5 text-[11px]"
         style={{
@@ -185,27 +183,30 @@ export function StorageInfo({ refreshToken = 0 }: { refreshToken?: number }) {
           >
             {info?.dataDir ?? "—"}
           </span>
-          <button
-            className={btnClass}
-            style={btnStyle}
+          <Button
+            size="sm"
             onClick={() => void openDir(() => openDataSubdir("root"))}
             title="删掉这个目录等于还原出厂设置"
           >
             打开
-          </button>
+          </Button>
         </div>
 
-        <div
-          className="mt-2 border-t pt-2"
+        <Disclosure
+          className="mt-2 border-t pt-1"
           style={{ borderColor: "var(--border)" }}
+          label="子目录"
+          hint="配置、会话、日志、缓存"
         >
-          <Sub label="配置" name="config.json" />
-          <Sub label="会话" name={`sessions${sep}`} />
-          <Sub label="日志" name={`logs${sep}`} />
-          <Sub label="译文缓存" name={`cache${sep}`} />
-          {/* 这条是 WebView2 自己的，与译文缓存无关，早先笼统叫「缓存」容易混 */}
-          <Sub label="界面缓存" name={`${webviewCache}${sep}`} />
-        </div>
+          <div className="pb-1">
+            <Sub label="配置" name="config.json" />
+            <Sub label="会话" name={`sessions${sep}`} />
+            <Sub label="日志" name={`logs${sep}`} />
+            <Sub label="译文缓存" name={`cache${sep}`} />
+            {/* 这条是 WebView2 自己的，与译文缓存无关，早先笼统叫「缓存」容易混 */}
+            <Sub label="界面缓存" name={`${webviewCache}${sep}`} />
+          </div>
+        </Disclosure>
 
         {/* 引擎：显示真正在运行的那个可执行文件，而不是存放目录 */}
         <div
@@ -226,14 +227,13 @@ export function StorageInfo({ refreshToken = 0 }: { refreshToken?: number }) {
             >
               {enginePath ?? "未配置"}
             </span>
-            <button
-              className={btnClass}
-              style={btnStyle}
+            <Button
+              size="sm"
               onClick={() => void openDir(() => openEngineDir())}
               title="打开当前引擎所在的目录"
             >
               打开
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -252,22 +252,14 @@ export function StorageInfo({ refreshToken = 0 }: { refreshToken?: number }) {
           不说清楚用户只会以为按钮坏了。
         */}
         {openError && (
-          <p
-            className="m-0 mt-2 rounded-[6px] border px-2 py-1.5 text-[10px] leading-relaxed"
-            style={{
-              color: "var(--danger)",
-              borderColor: "color-mix(in srgb, var(--danger) 40%, var(--border))",
-              background: "color-mix(in srgb, var(--danger) 8%, transparent)",
-            }}
-            role="alert"
-          >
+          <Alert tone="error" className="mt-2 text-[11px]">
             打开失败：{openError}
-          </p>
+          </Alert>
         )}
       </div>
-
-      <TranslateCache refreshToken={refreshToken} />
-    </div>
+    </Section>
+    <TranslateCache refreshToken={refreshToken} />
+    </>
   );
 }
 
@@ -332,21 +324,24 @@ function TranslateCache({ refreshToken = 0 }: { refreshToken?: number }) {
   const disabled = clearing || entries === 0;
 
   return (
-    <div className="mt-3">
-      {/*
-        标题与说明分两行。
-        早先两者放在一个 `flex items-baseline` 里，说明文字太长被挤，
-        末尾的单字（"存"）掉到第二行，看起来像排版事故。
-        标题是分组标识、说明是补充信息，本来就该分行。
-      */}
-      <div className="section-title mb-0.5">批量翻译缓存</div>
-      <p
-        className="m-0 mb-1.5 text-[10px] leading-relaxed"
-        style={{ color: "var(--text-muted)" }}
-      >
-        批量翻过的段落重跑时直接复用；翻译页的临时译文不写入此处。
-      </p>
-
+    <Section
+      title="批量翻译缓存"
+      description="批量翻过的段落重跑时直接复用；翻译页的临时译文不写入此处。"
+      action={
+        <Button
+          size="sm"
+          onClick={() => void onClear()}
+          disabled={disabled}
+          title={
+            entries === 0
+              ? "还没有缓存内容"
+              : "清空后同样的原文会重新请求模型"
+          }
+        >
+          {clearing ? "清理中…" : "清空"}
+        </Button>
+      }
+    >
       <div
         className="rounded-[10px] border p-2.5 text-[11px]"
         style={{
@@ -365,42 +360,26 @@ function TranslateCache({ refreshToken = 0 }: { refreshToken?: number }) {
           <span style={{ ...mono, color: "var(--text)" }}>
             {status ? formatBytes(status.bytes) : "—"}
           </span>
-          <button
-            className={`${btnClass} ml-auto`}
-            style={btnStyle}
-            onClick={() => void onClear()}
-            disabled={disabled}
-            title={
-              entries === 0
-                ? "还没有缓存内容"
-                : "清空后同样的原文会重新请求模型"
-            }
-          >
-            {clearing ? "清理中…" : "清空"}
-          </button>
         </div>
 
         {status && !status.persistent && (
-          <p className="m-0 mt-1.5" style={{ color: "var(--danger)" }}>
+          <Alert tone="warning" className="mt-2 text-[11px]">
             落盘不可用，缓存只在本次运行内有效（重启即失效）。
-          </p>
+          </Alert>
         )}
 
         {cleared !== null && entries === 0 && (
-          <p
-            className="m-0 mt-1.5"
-            style={{ color: "var(--brand-text)" }}
-          >
+          <p className="m-0 mt-1.5" style={{ color: "var(--brand-text)" }}>
             已清空 {cleared} 条。
           </p>
         )}
 
         {error && (
-          <p className="m-0 mt-1.5" style={{ color: "var(--danger)" }}>
+          <Alert tone="error" className="mt-2 text-[11px]">
             {error}
-          </p>
+          </Alert>
         )}
       </div>
-    </div>
+    </Section>
   );
 }

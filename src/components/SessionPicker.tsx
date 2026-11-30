@@ -6,6 +6,8 @@ interface Props {
   currentId: string;
   /** 当前会话标题；还没保存过的"新对话"不在 sessions 里，只能靠这个显示 */
   currentTitle: string;
+  /** 正在后台生成的会话 id：那一行要带个状态点，让用户知道它没停 */
+  generatingId?: string | null;
   onPick: (id: string) => void;
   onNew: () => void;
   onDelete: (id: string) => void;
@@ -33,6 +35,7 @@ export function SessionPicker({
   sessions,
   currentId,
   currentTitle,
+  generatingId,
   onPick,
   onNew,
   onDelete,
@@ -145,6 +148,14 @@ export function SessionPicker({
                       title={s.title}
                     >
                       <span className="min-w-0 flex-1 truncate">{s.title}</span>
+                      {s.id === generatingId && (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full"
+                          style={{ background: "var(--brand)" }}
+                          title="正在生成"
+                          aria-label="正在生成"
+                        />
+                      )}
                       <span
                         className="shrink-0 text-[11px] tabular-nums"
                         style={{ color: "var(--text-muted)", opacity: 0.6 }}

@@ -1,16 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { LoadIndicator, toLoadState, type LoadState } from "../components/LoadIndicator";
-import { ModelStateBadge, stateLabel } from "../components/ModelStateBadge";
 import {
-  ModelLoadInfoChip,
   toLoadActual,
   type LoadActual,
 } from "../components/ModelLoadInfoChip";
 import { RunButton } from "../components/RunButton";
-import { Select } from "../components/Select";
-import { SOURCE_LANGUAGES, TARGET_LANGUAGES } from "../lib/languages";
+import { TranslateToolbar } from "../components/TranslateToolbar";
+import { Alert } from "../components/ui/Alert";
+import { Button } from "../components/ui/Button";
 import { computeReadiness } from "../lib/readiness";
 import { mergeModelStates } from "../lib/modelState";
 import { useTauriEvent } from "../lib/useTauriEvent";
@@ -29,15 +28,6 @@ import {
   type RouterModel,
   type RuntimeStatus,
 } from "../lib/ipc";
-
-const LANGUAGES = SOURCE_LANGUAGES;
-const TARGETS = TARGET_LANGUAGES;
-
-const btnStyle = {
-  background: "var(--surface)",
-  borderColor: "var(--border)",
-  color: "var(--text)",
-};
 
 /** 队列项状态：后端阶段之外多一个「排队」。 */
 type Stage = BatchStage | "queued";
@@ -105,6 +95,39 @@ export function Batch({ refreshSignal = 0, active = true }: Props) {
   const [summary, setSummary] = useState<BatchSummary | null>(null);
   const [load, setLoad] = useState<LoadState | null>(null);
   const [actual, setActual] = useState<LoadActual | null>(null);
+  /** 清空是破坏性操作：两段式确认，5 秒不点自动退回 */
+  const [confirmClear, setConfirmClear] = useState(false);
+  const clearTimer = useRef<number | null>(null);
+
+  const armClear = () => {
+    if (confirmClear) {
+      if (clearTimer.current !== null) window.clearTimeout(clearTimer.current);
+      clearTimer.current = null;
+      setConfirmClear(false);
+      setQueue([]);
+      setSummary(null);
+      setError("");
+      return;
+    }
+    setConfirmClear(true);
+    if (clearTimer.current !== null) window.clearTimeout(clearTimer.current);
+    clearTimer.current = window.setTimeout(() => {
+      setConfirmClear(false);
+      clearTimer.current = null;
+    }, 5000);
+  };
+
+  useEffect(
+    () => () => {
+      if (clearTimer.current !== null) window.clearTimeout(clearTimer.current);
+    },
+    [],
+  );
+
+  // 队列被清空（手动移除 / 翻译完）后，确认态没有意义，顺手收掉
+  useEffect(() => {
+    if (queue.length === 0) setConfirmClear(false);
+  }, [queue.length]);
 
   /**
    * 准备模型列表：**只扫目录，不启动引擎**（与翻译页同理）。
@@ -290,58 +313,23 @@ export function Batch({ refreshSignal = 0, active = true }: Props) {
     modelCount: models.length,
   });
   const ready = readiness.ready;
-  const currentModelState = models.find((m) => m.id === model)?.state ?? "unloaded";
   const finished = queue.filter((i) => i.stage === "done").length;
   const failed = queue.filter((i) => i.stage === "failed").length;
 
   return (
     <div className="flex h-full flex-col gap-3 p-4">
-      {/* 工具栏：与翻译页同构，强制单行 */}
-      <div className="flex flex-nowrap items-center gap-2">
-        <Select
-          className="w-[112px] shrink-0"
-          value={source}
-          options={LANGUAGES}
-          onChange={setSource}
-          disabled={running}
-          title="原文语言"
-        />
-
-        <span className="shrink-0 text-[12px]" style={{ color: "var(--text-muted)" }}>
-          →
-        </span>
-
-        <Select
-          className="w-[104px] shrink-0"
-          value={target}
-          options={TARGETS}
-          onChange={setTarget}
-          disabled={running}
-          title="译文语言"
-        />
-
-        <span
-          className="mx-0.5 h-5 w-px shrink-0"
-          style={{ background: "var(--border)" }}
-        />
-
-        <Select
-          className="min-w-0 flex-1"
-          value={model}
-          options={models.map((m) => ({
-            value: m.id,
-            label: m.id,
-            hint: stateLabel(m.state),
-          }))}
-          onChange={setModel}
-          disabled={models.length === 0 || running}
-          placeholder="未发现模型"
-          title={model || "未发现模型"}
-        />
-
-        <ModelStateBadge state={currentModelState} />
-        <ModelLoadInfoChip actual={actual} model={model} />
-      </div>
+      {/* 工具栏：与翻译页共用同一个组件 */}
+      <TranslateToolbar
+        source={source}
+        target={target}
+        model={model}
+        models={models}
+        actual={actual}
+        onSource={setSource}
+        onTarget={setTarget}
+        onModel={setModel}
+        disabled={running}
+      />
 
       {load && <LoadIndicator load={load} />}
 
@@ -450,16 +438,16 @@ export function Batch({ refreshSignal = 0, active = true }: Props) {
                       </span>
 
                       {!running && (
-                        <button
-                          className="btn h-6 shrink-0 rounded-md border px-2 text-[11px]"
-                          style={btnStyle}
+                        <Button
+                          size="sm"
+                          variant="ghost"
                           onClick={() =>
                             setQueue((prev) => prev.filter((i) => i.path !== item.path))
                           }
                           title="从队列移除"
                         >
                           移除
-                        </button>
+                        </Button>
                       )}
                     </div>
 
@@ -510,17 +498,45 @@ export function Batch({ refreshSignal = 0, active = true }: Props) {
         </div>
       </section>
 
+      {/* 操作错误就地显示，避免底部浮条盖住操作按钮 */}
+      {error && (
+        <Alert tone="error" onClose={() => setError("")}>
+          {error}
+        </Alert>
+      )}
+
+      {/* 汇总：独立一行，不再和按钮挤在一起 */}
+      {summary && (
+        <div
+          className="shrink-0 rounded-lg border px-3 py-2 text-[12px] leading-relaxed"
+          style={{
+            background: "var(--surface-muted)",
+            borderColor: "var(--border)",
+            color: "var(--text-muted)",
+          }}
+        >
+          {summary.cancelled ? "已中断 · " : ""}
+          成功 {summary.succeeded} · 失败 {summary.failed} · 跳过 {summary.skipped}
+          {summary.failedSegments > 0 && ` · ${summary.failedSegments} 段保留原文`}
+          {summary.qualitySegments > 0 &&
+            (summary.qualityFixed >= summary.qualitySegments
+              ? ` · 质检 ${summary.qualitySegments} 段均修正`
+              : ` · 质检 ${summary.qualitySegments} 段，修正 ${summary.qualityFixed}`)}
+          {" · "}
+          {formatDuration(summary.elapsedMs)}
+        </div>
+      )}
+
       {/* 操作区 */}
       <div className="flex items-center gap-2">
-        <button
-          className="btn h-10 rounded-lg border px-4 text-[13px] disabled:opacity-50"
-          style={btnStyle}
+        <Button
+          size="lg"
           onClick={pick}
           disabled={running}
           title="选择要翻译的 txt / md / srt 文件"
         >
           添加文件
-        </button>
+        </Button>
 
         {/* 开始 / 停止共用一个键，与翻译页共用同一个组件，保证完全一致 */}
         <RunButton
@@ -531,38 +547,15 @@ export function Batch({ refreshSignal = 0, active = true }: Props) {
           onClick={running ? stop : start}
         />
 
-        {summary && (
-          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-            {summary.cancelled ? "已中断 · " : ""}
-            成功 {summary.succeeded} · 失败 {summary.failed} · 跳过 {summary.skipped}
-            {summary.failedSegments > 0 && ` · ${summary.failedSegments} 段保留原文`}
-            {summary.qualitySegments > 0 &&
-              (summary.qualityFixed >= summary.qualitySegments
-                ? ` · 质检 ${summary.qualitySegments} 段均修正`
-                : ` · 质检 ${summary.qualitySegments} 段，修正 ${summary.qualityFixed}`)}
-            {" · "}
-            {formatDuration(summary.elapsedMs)}
-          </span>
-        )}
-
-        {error && (
-          <span className="text-[12px]" style={{ color: "var(--danger)" }}>
-            {error}
-          </span>
-        )}
-
-        <button
-          className="btn ml-auto h-10 rounded-lg border px-4 text-[13px] disabled:opacity-50"
-          style={btnStyle}
-          onClick={() => {
-            setQueue([]);
-            setSummary(null);
-            setError("");
-          }}
+        <Button
+          size="lg"
+          className="ml-auto"
+          onClick={armClear}
           disabled={running || queue.length === 0}
+          title={confirmClear ? "再点一次将清空队列" : "清空队列"}
         >
-          清空
-        </button>
+          {confirmClear ? "再点一次清空" : "清空"}
+        </Button>
       </div>
     </div>
   );

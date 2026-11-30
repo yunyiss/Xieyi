@@ -227,6 +227,7 @@ function App() {
             <button
               key={t.key}
               onClick={() => setTab(t.key)}
+              aria-current={active ? "page" : undefined}
               className="btn rounded-lg px-3 py-1.5 text-[13px]"
               style={{
                 background: active ? "var(--brand-soft)" : "transparent",

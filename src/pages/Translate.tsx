@@ -2,22 +2,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { LoadIndicator, toLoadState, type LoadState } from "../components/LoadIndicator";
-import { ModelStateBadge, stateLabel } from "../components/ModelStateBadge";
 import {
-  ModelLoadInfoChip,
   toLoadActual,
   type LoadActual,
 } from "../components/ModelLoadInfoChip";
 import { QualityHint } from "../components/QualityHint";
 import { RunButton } from "../components/RunButton";
-import { Select } from "../components/Select";
-import { SOURCE_LANGUAGES, TARGET_LANGUAGES } from "../lib/languages";
+import { TranslateToolbar } from "../components/TranslateToolbar";
+import { Alert } from "../components/ui/Alert";
+import { Button } from "../components/ui/Button";
+import { TARGET_LANGUAGES } from "../lib/languages";
 import { computeReadiness } from "../lib/readiness";
 import { mergeModelStates } from "../lib/modelState";
 import {
   abort,
   getRuntimeStatus,
-  getServiceStatus,
   listLocalModels,
   newRequestId,
   onModelState,
@@ -30,18 +29,10 @@ import {
   type QualityReport,
   type RouterModel,
   type RuntimeStatus,
-  type ServiceStatus,
 } from "../lib/ipc";
 import { useTauriEvent } from "../lib/useTauriEvent";
 
-const LANGUAGES = SOURCE_LANGUAGES;
 const TARGETS = TARGET_LANGUAGES;
-
-const selectStyle = {
-  background: "var(--surface)",
-  borderColor: "var(--border)",
-  color: "var(--text)",
-};
 
 
 /** 质检提示：平时只是一个数字，鼠标悬停才展开细节，不打扰正常翻译。 */
@@ -110,7 +101,6 @@ export function Translate({
   const [error, setError] = useState("");
 
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
-  const [service, setService] = useState<ServiceStatus | null>(null);
   const [models, setModels] = useState<RouterModel[]>([]);
   const [model, setModel] = useState("");
   const [engineError, setEngineError] = useState("");
@@ -162,10 +152,6 @@ export function Translate({
       const rt = await getRuntimeStatus();
       setRuntime(rt);
       if (!rt.installed) return;
-
-      // 顺带读一下引擎状态用于底部显示端口。`service_status` 只读、
-      // 不启动引擎（用的是 `current()` 而不是 `ensure()`），安全。
-      getServiceStatus().then(setService).catch(() => setService(null));
 
       const local = await listLocalModels();
       // 保留已有状态，别一律重置成 unloaded（见 lib/modelState.ts）
@@ -354,10 +340,6 @@ export function Translate({
   });
   const ready = readiness.ready;
 
-
-  const currentModelState =
-    models.find((m) => m.id === model)?.state ?? "unloaded";
-
   const handleStop = async () => {
     try {
       await abort(model || undefined);
@@ -432,50 +414,17 @@ export function Translate({
         </div>
       )}
 
-      {/* 工具栏：强制单行，窗口变窄时只压缩模型下拉，不换行 */}
-      <div className="flex flex-nowrap items-center gap-2">
-        <Select
-          className="w-[112px] shrink-0"
-          value={source}
-          options={LANGUAGES}
-          onChange={setSource}
-          title="原文语言"
-        />
-
-        <span className="shrink-0 text-[12px]" style={{ color: "var(--text-muted)" }}>
-          →
-        </span>
-
-        <Select
-          className="w-[104px] shrink-0"
-          value={target}
-          options={TARGETS}
-          onChange={setTarget}
-          title="译文语言"
-        />
-
-        <span
-          className="mx-0.5 h-5 w-px shrink-0"
-          style={{ background: "var(--border)" }}
-        />
-
-        <Select
-          className="min-w-0 flex-1"
-          value={model}
-          options={models.map((m) => ({
-            value: m.id,
-            label: m.id,
-            hint: stateLabel(m.state),
-          }))}
-          onChange={setModel}
-          disabled={models.length === 0}
-          placeholder="未发现模型"
-          title={model || "未发现模型"}
-        />
-
-        <ModelStateBadge state={currentModelState} />
-        <ModelLoadInfoChip actual={actual} model={model} />
-      </div>
+      {/* 工具栏：与批量页共用同一个组件，避免两处各改一遍 */}
+      <TranslateToolbar
+        source={source}
+        target={target}
+        model={model}
+        models={models}
+        actual={actual}
+        onSource={setSource}
+        onTarget={setTarget}
+        onModel={setModel}
+      />
 
       {load && <LoadIndicator load={load} />}
 
@@ -603,6 +552,13 @@ export function Translate({
         </section>
       </div>
 
+      {/* 操作错误就地显示在操作区上方，不会像底部浮条那样盖住按钮 */}
+      {error && (
+        <Alert tone="error" onClose={() => setError("")}>
+          {error}
+        </Alert>
+      )}
+
       {/* 操作区 */}
       <div className="flex items-center gap-3">
         {/* 开始 / 停止共用一个键，与批量页共用同一个组件，保证完全一致 */}
@@ -614,31 +570,19 @@ export function Translate({
           onClick={busy ? handleStop : handleRun}
         />
 
-        {error && (
-          <span className="text-[12px]" style={{ color: "var(--danger)" }}>
-            {error}
-          </span>
-        )}
-        {!error && service && (
-          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-            引擎 127.0.0.1:{service.port}
-          </span>
-        )}
-
         {output && onSendToChat && (
-          <button
-            className="btn h-10 rounded-lg border px-4 text-[13px]"
-            style={selectStyle}
+          <Button
+            size="lg"
             onClick={() => onSendToChat(output)}
             title="把译文带到对话页，可以润色、改语意、增减内容"
           >
             在对话中调整
-          </button>
+          </Button>
         )}
 
-        <button
-          className="btn ml-auto h-10 rounded-lg border px-4 text-[13px]"
-          style={selectStyle}
+        <Button
+          size="lg"
+          className="ml-auto"
           onClick={() => {
             setInput("");
             setOutput("");
@@ -646,7 +590,7 @@ export function Translate({
           }}
         >
           清空
-        </button>
+        </Button>
       </div>
     </div>
   );

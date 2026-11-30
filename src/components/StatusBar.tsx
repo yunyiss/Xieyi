@@ -34,7 +34,9 @@ export function StatusBar({ info, runtime, service, settings }: Props) {
       ? "—"
       : settings.ttlSecs === 0
         ? "不自动释放"
-        : `空闲 ${settings.ttlSecs}s 释放`;
+        : settings.ttlSecs < 60
+          ? `空闲 ${settings.ttlSecs} 秒释放`
+          : `空闲 ${Math.round(settings.ttlSecs / 60)} 分钟释放`;
 
   const layersLabel =
     settings == null
@@ -47,6 +49,13 @@ export function StatusBar({ info, runtime, service, settings }: Props) {
             ? "全 GPU"
             : `混合 ${settings.gpuLayers} 层`;
 
+  const osLabel = info
+    ? ({ windows: "Windows", linux: "Linux", macos: "macOS" } as Record<
+        string,
+        string
+      >)[info.os] ?? info.os
+    : null;
+
   return (
     <footer
       className="flex shrink-0 items-center gap-4 border-t px-4 py-2 text-[11px]"
@@ -56,29 +65,35 @@ export function StatusBar({ info, runtime, service, settings }: Props) {
         background: "color-mix(in srgb, var(--surface) 70%, transparent)",
       }}
     >
-      <span className="flex items-center gap-1.5">
+      <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
         <Dot on={Boolean(runtime?.installed)} />
         {runtime?.installed
-          ? `运行时 ${runtime.version} · ${runtime.backend}`
-          : "运行时未安装"}
+          ? `推理引擎 ${runtime.version} · ${runtime.backend}`
+          : "推理引擎未安装"}
       </span>
 
-      <span className="flex items-center gap-1.5">
+      <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
         <Dot on={running} />
-        {running ? `引擎 ${service?.port ?? ""}` : "引擎未启动"}
+        {running ? `引擎运行中 · 端口 ${service?.port ?? ""}` : "引擎未启动"}
       </span>
 
-      <span className="flex items-center gap-1.5">
+      {/* 窄窗优先保留引擎状态；模型与释放策略按宽度逐级显示 */}
+      <span
+        className="hidden min-w-0 items-center gap-1.5 md:flex"
+        title={loaded.join(", ")}
+      >
         <Dot on={loaded.length > 0} />
-        {loaded.length > 0 ? `驻留 ${loaded.join(", ")}` : "模型未加载 · 显存 0"}
+        <span className="max-w-[220px] truncate">
+          {loaded.length > 0 ? `驻留 ${loaded.join(", ")}` : "模型未加载"}
+        </span>
       </span>
 
-      <span className="truncate">
+      <span className="hidden shrink-0 whitespace-nowrap lg:inline">
         {ttlLabel} · {layersLabel}
       </span>
 
-      <span className="ml-auto shrink-0">
-        {info ? `${info.os} / ${info.arch} · v${info.version}` : "读取环境…"}
+      <span className="ml-auto shrink-0 whitespace-nowrap">
+        {info ? `${osLabel} / ${info.arch} · v${info.version}` : "读取环境…"}
       </span>
     </footer>
   );

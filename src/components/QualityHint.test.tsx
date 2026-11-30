@@ -58,7 +58,7 @@ describe("QualityHint", () => {
       />,
     );
     expect(screen.getByText("译文可能需要确认")).toBeInTheDocument();
-    expect(screen.getByText(/你仍可复制或编辑/)).toBeInTheDocument();
+    expect(screen.getByText(/可重新翻译/)).toBeInTheDocument();
   });
 
   it("关闭后整个提示消失", async () => {

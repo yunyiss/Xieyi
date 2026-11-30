@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { onCloseRequested, resolveClose } from "../lib/ipc";
+import { useFocusTrap } from "../lib/useFocusTrap";
 import { Switch } from "./Switch";
 
 /**
@@ -22,6 +23,7 @@ export function CloseConfirm() {
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let un: UnlistenFn | null = null;
@@ -57,6 +59,9 @@ export function CloseConfirm() {
     return () => window.removeEventListener("keydown", onKey);
   }, [open, busy]);
 
+  // 弹窗打开后焦点进入框内，默认落在「取消」上，避免回车误退出
+  useFocusTrap(dialogRef, open);
+
   if (!open) return null;
 
   const choose = async (action: "tray" | "quit") => {
@@ -91,6 +96,7 @@ export function CloseConfirm() {
       }}
     >
       <div
+        ref={dialogRef}
         className="card w-[420px] max-w-full p-5"
         role="dialog"
         aria-modal="true"
@@ -102,7 +108,7 @@ export function CloseConfirm() {
           className="m-0 text-[15px] font-medium"
           style={{ color: "var(--text)" }}
         >
-          要关闭 Xieyi 吗？
+          要退出 Xieyi 写意吗？
         </h2>
         <p
           className="m-0 mt-2 text-[12px] leading-relaxed"
@@ -132,6 +138,7 @@ export function CloseConfirm() {
 
         <div className="mt-4 flex items-center justify-end gap-2">
           <button
+            data-autofocus
             className="btn h-8 rounded-lg border px-3 text-[12px]"
             style={secondary}
             disabled={busy}

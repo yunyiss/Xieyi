@@ -71,6 +71,13 @@
   */
   --accent-btn-text: #ffffff;
   --danger: #c2453a;
+  /*
+    警告语义色：译文质量存疑、显存紧张、输出被截断——
+    "需要注意但还没失败"的状态。与 --danger 分开，避免普通提醒被染红。
+  */
+  --warning: #b45309;
+  --warning-soft: #fdf3e2;
+  --warning-border: #efc98d;
 
   /* 圆角梯度：控件 → 卡片 → 浮层 */
   --radius-sm: 8px;
@@ -120,6 +127,10 @@
     --accent-btn-hover: #dae2ec;
     --accent-btn-text: #1a1f28;
     --danger: #e0705f;
+    /* 深色下警告提亮：保留琥珀语义，但在深底上仍可读 */
+    --warning: #e3a45e;
+    --warning-soft: #2a2118;
+    --warning-border: #5a4526;
 
     /* 深色下阴影要更重才看得出层次 */
     --shadow-1: 0 1px 2px rgb(0 0 0 / 0.28), 0 1px 3px rgb(0 0 0 / 0.2);
@@ -149,6 +160,10 @@
     --accent-btn-hover: #dae2ec;
     --accent-btn-text: #1a1f28;
     --danger: #e0705f;
+    /* 深色下警告提亮：保留琥珀语义，但在深底上仍可读 */
+    --warning: #e3a45e;
+    --warning-soft: #2a2118;
+    --warning-border: #5a4526;
 
     /* 深色下阴影要更重才看得出层次 */
     --shadow-1: 0 1px 2px rgb(0 0 0 / 0.28), 0 1px 3px rgb(0 0 0 / 0.2);
@@ -318,6 +333,74 @@
   }
   .btn:disabled {
     cursor: not-allowed;
+  }
+
+  /*
+    按钮变体。
+    颜色放在 CSS 而不是组件内联 style 里：内联样式的优先级高于
+    `:hover`，会导致"鼠标划过没有任何反馈"。统一在这里定义，
+    组件只负责选 variant。
+  */
+  .btn[data-variant="primary"] {
+    background: var(--accent-btn);
+    color: var(--accent-btn-text);
+    border: none;
+  }
+  .btn[data-variant="primary"]:hover:not(:disabled) {
+    background: var(--accent-btn-hover);
+  }
+
+  .btn[data-variant="secondary"] {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+  .btn[data-variant="secondary"]:hover:not(:disabled) {
+    background: var(--surface-muted);
+    border-color: var(--border-strong);
+  }
+
+  .btn[data-variant="ghost"] {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+  }
+  .btn[data-variant="ghost"]:hover:not(:disabled) {
+    background: var(--surface-muted);
+    color: var(--text);
+  }
+
+  .btn[data-variant="danger"] {
+    background: transparent;
+    border: none;
+    color: var(--danger);
+  }
+  .btn[data-variant="danger"]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+  }
+
+  /* 焦点：键盘导航时必须能看见当前落在哪个控件上 */
+  .btn:focus-visible {
+    outline: none;
+    box-shadow: var(--ring);
+  }
+}
+
+/*
+ * 全项目按钮统一指针与焦点。
+ * `.btn` 之外还有大量原生 <button>（下拉触发器、会话行、选项行），
+ * 它们没有走 `.btn`，此前既没有手型也没有焦点环。
+ */
+@layer base {
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  button:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--brand) 70%, transparent);
+    outline-offset: 2px;
   }
 }
 
@@ -568,9 +651,19 @@ body {
   overflow: hidden;
 }
 
-button {
-  font: inherit;
-  color: inherit;
+/*
+ * 按钮基础样式必须放进 base 层。
+ *
+ * 之前它是无层样式（unlayered），而 `.btn[data-variant]` 在
+ * `@layer components` 里——CSS 中层外样式优先级高于所有层内样式，
+ * 于是 `color: inherit` 把主按钮的文字颜色盖掉了：
+ * 浅色主题深底 + 深字、深色主题浅底 + 白字，正是"看不清"的原因。
+ */
+@layer base {
+  button {
+    font: inherit;
+    color: inherit;
+  }
 }
 
 textarea,

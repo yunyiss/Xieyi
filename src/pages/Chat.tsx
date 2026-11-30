@@ -9,6 +9,8 @@ import {
 import { ContextMeter } from "../components/ContextMeter";
 import { ModelPicker } from "../components/ModelPicker";
 import { SessionPicker } from "../components/SessionPicker";
+import { Alert } from "../components/ui/Alert";
+import { EmptyState } from "../components/ui/EmptyState";
 import {
   abort,
   chat,
@@ -55,6 +57,29 @@ function newSessionId(): string {
   const c = globalThis.crypto as Crypto | undefined;
   if (c?.randomUUID) return c.randomUUID();
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+/**
+ * 在途请求：全局只有一个，并且跟着它所属的会话走。
+ *
+ * 之前的 `busy` 是"页面状态"，切走就被清掉，生成也跟着没了；
+ * 现在把请求挂在会话上，切走继续跑、切回来能看到实时内容，还能停止。
+ */
+interface LiveReply {
+  sessionId: string;
+  requestId: string;
+  /** 这条流式回复对应的占位消息 id */
+  replyId: string;
+  /** 发起时的模型：停止时按它中断，避免用户中途换模型后停错 */
+  model: string;
+  /** 已流出的正文（切走再切回来靠它恢复界面） */
+  text: string;
+  /** 已流出的思维链 */
+  reasoning: string;
+  /** 是否被输出上限截断（`finish_reason == "length"`） */
+  truncated: boolean;
+  /** 用户是否点了停止：区分"主动中断"与"真出错" */
+  stopped: boolean;
 }
 
 interface Props {
@@ -153,6 +178,14 @@ const QUICK_ACTIONS = [
   },
 ];
 
+/** 快捷指令的悬停说明：只讲"能做什么"，不把整段提示词倒给用户。 */
+const QUICK_HINT: Record<string, string> = {
+  polish: "让文字更通顺自然，不改变原意",
+  formal: "改成正式、书面的语体",
+  concise: "压缩长度，保留全部信息",
+  term: "统一同一个概念的多种译法",
+};
+
 /** 聊天页：多轮对话 + 本地会话持久化，不做工具调用。 */
 export function Chat({
   refreshSignal = 0,
@@ -163,7 +196,13 @@ export function Chat({
   const [model, setModel] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
+  /**
+   * 正在后台生成的会话 id（全局只允许一个）。
+   *
+   * 生成本身不绑在"当前页面"上：切到别的会话它继续跑，切回来还能看到
+   * 流式内容与停止按钮。`null` 表示当前没有任何请求在途。
+   */
+  const [liveSessionId, setLiveSessionId] = useState<string | null>(null);
   /** 发送 / 生成阶段的错误：浮在输入框上方提示，不占排版 */
   const [error, setError] = useState("");
   /** 环境类问题（运行时没装、引擎起不来、模型列表拉不到）：走空状态区，不当"报错"砸出来 */
@@ -189,24 +228,10 @@ export function Chat({
   const listRef = useRef<HTMLDivElement>(null);
   const unlistenRef = useRef<UnlistenFn | null>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
-  /** 当前正在进行的请求 id：思维链事件按它过滤 */
-  const activeIdRef = useRef("");
-  /** 用户点了停止：请求失败时要区分"主动中断"与"真出错" */
-  const stoppedRef = useRef(false);
-  /** 本次请求是否被输出上限截断（`finish_reason == "length"`） */
-  const truncatedRef = useRef(false);
-  /** 思维链正文的实时副本：请求结束时把它写进这条回复，之后还能回看 */
-  const reasoningRef = useRef("");
+  /** 在途请求：全局唯一，事件回调按 requestId 过滤 */
+  const liveRef = useRef<LiveReply | null>(null);
   /** 当前会话 id 的同步副本：异步回调里判断"还在原来那个会话吗" */
   const sessionIdRef = useRef(sessionId);
-  /**
-   * 会话切换代数：切换 / 新建时 +1。
-   *
-   * 请求是在 `await` 之后才回来的，如果这期间用户切了会话，
-   * 闭包里的 `sessionId` 仍指向旧会话——直接 `setMessages` 就会把
-   * 新会话的内容换成旧会话的（"聊完切下一个窗口还是上一个"的根因）。
-   */
-  const sessionEpochRef = useRef(0);
   /** 刚被删掉的会话：迟到的回复不能再写回，否则会把删掉的会话重新创建出来 */
   const discardedSessionRef = useRef("");
   /**
@@ -220,6 +245,11 @@ export function Chat({
   );
   /** 每个会话各自的输入草稿：切走再回来，写到一半的内容还在，也不会串台 */
   const draftsRef = useRef(new Map<string, string>());
+
+  /** 当前会话正在生成：只有它才显示流式内容与停止按钮 */
+  const busy = liveSessionId === sessionId;
+  /** 全局有请求在途：后端一次只跑一个，别的会话暂时不能发 */
+  const anyGenerating = liveSessionId !== null;
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -295,10 +325,11 @@ export function Chat({
 
   // 每次补全的真实 token 用量，用来显示"上下文用了多少"
   useTauriEvent(onUsage, (p) => {
-    // 上一个会话迟到的用量不能算到当前会话头上
-    if (p.requestId !== activeIdRef.current) return;
+    const live = liveRef.current;
+    // 只认当前在途请求：别的请求、或已完成请求的迟到事件都不算数
+    if (!live || p.requestId !== live.requestId) return;
 
-    const sid = sessionIdRef.current;
+    const sid = live.sessionId;
     const prev = usageBySessionRef.current.get(sid)?.totals ?? {
       prompt: 0,
       generated: 0,
@@ -309,16 +340,22 @@ export function Chat({
     };
     usageBySessionRef.current.set(sid, { usage: p, totals });
     // 被输出上限截断时，正文已经发出但可能不完整——记下来，随回复标进气泡
-    if (p.finishReason === "length") truncatedRef.current = true;
+    if (p.finishReason === "length") live.truncated = true;
+    // 用户已经切走：只记账，不改当前会话的圆环
+    if (sessionIdRef.current !== sid) return;
     setUsage(p);
     setTotals(totals);
   });
 
   // 思维链增量：跟着当前请求走，避免别的请求或上一轮的残留混进来
   useTauriEvent(onReasoning, (p) => {
-    if (p.requestId !== activeIdRef.current) return;
-    reasoningRef.current += p.token;
-    setReasoning((prev) => prev + p.token);
+    const live = liveRef.current;
+    if (!live || p.requestId !== live.requestId) return;
+    live.reasoning += p.token;
+    // 只有正在看这个会话时才更新界面；切走了就先攒着
+    if (sessionIdRef.current === live.sessionId) {
+      setReasoning((prev) => prev + p.token);
+    }
   });
 
   // 切换模型时，思考档位跟随该模型保存的值
@@ -425,23 +462,30 @@ export function Chat({
       setError("请先选择模型");
       return;
     }
+    // 后端一次只跑一个推理：已有在途请求时，不再发第二个
+    if (liveRef.current) return;
 
-    // 这次请求属于哪个会话、哪一代：请求回来时靠它判断用户有没有切走。
+    // 这次请求属于哪个会话：回来时靠它决定"更新界面"还是"安静存回原会话"
     const requestSession = sessionIdRef.current;
-    const requestEpoch = sessionEpochRef.current;
-    const stale = () => sessionEpochRef.current !== requestEpoch;
 
     setError("");
-    setBusy(true);
-    stoppedRef.current = false;
-    truncatedRef.current = false;
-    let streamed = "";
     // 新请求的思维链重新开始，默认展开——要让用户看到"模型在想，没卡住"
-    reasoningRef.current = "";
     setReasoning("");
 
     const id = newRequestId();
-    activeIdRef.current = id;
+    const live: LiveReply = {
+      sessionId: requestSession,
+      requestId: id,
+      replyId,
+      model,
+      text: "",
+      reasoning: "",
+      truncated: false,
+      stopped: false,
+    };
+    liveRef.current = live;
+    setLiveSessionId(requestSession);
+
     unlistenRef.current?.();
     // 每个请求持有自己的注销函数：晚到的旧请求不能把新请求的订阅摘掉
     let unlisten: UnlistenFn = () => {};
@@ -450,8 +494,11 @@ export function Chat({
 
     try {
       unlisten = await onToken((p) => {
-        if (p.requestId !== id || stale()) return;
-        streamed += p.token;
+        if (p.requestId !== id) return;
+        // 正文先在后台累积：切走再切回来要靠它把界面接上
+        live.text += p.token;
+        // 用户已经切走：继续攒，但不动当前会话的界面
+        if (sessionIdRef.current !== requestSession) return;
         // 按消息 id 更新，不再假设"最后一条就是回复"——重试/编辑时更稳
         setMessages((prev) =>
           prev.map((m) =>
@@ -495,12 +542,12 @@ export function Chat({
         thinking,
       });
       // 思维链随这条回复一起存下来，之后还能点开回看
-      const think = reasoningRef.current.trim();
+      const think = live.reasoning.trim();
       // 压缩过就把"摘要 + 保留的消息"作为新的显示基准，回复追加在它后面
       const base = compactedDisplay ?? display;
       // 被输出上限截断的成功回复：内容保留，但标成 truncated，
       // 否则用户看到一段戛然而止的答案会以为模型答完了。
-      const doneStatus = truncatedRef.current ? "truncated" : "ready";
+      const doneStatus = live.truncated ? "truncated" : "ready";
       const finalMessages: ChatMessage[] = base.map(
         (m): ChatMessage => {
           if (m.id !== replyId) return m;
@@ -524,7 +571,7 @@ export function Chat({
       );
       // 用户已经切到别的会话：这条回复属于原会话，安静地存回去，
       // 但绝不 setMessages——那正是"换了会话还用上一个上下文"的根源。
-      if (stale()) {
+      if (sessionIdRef.current !== requestSession) {
         if (requestSession !== discardedSessionRef.current) {
           await persist(finalMessages, model, requestSession);
         }
@@ -534,13 +581,13 @@ export function Chat({
       setMessages(finalMessages);
       await persist(finalMessages, model, requestSession);
     } catch (e) {
-      const outOfDate = stale();
+      const away = sessionIdRef.current !== requestSession;
       // 主动停止不算错误：气泡自己会显示"已停止"，不再弹红条。
       // 已经切走的请求同样不该在当前会话里弹红条。
-      const stopped = stoppedRef.current || outOfDate;
+      const stopped = live.stopped || away;
       if (!stopped) setError(String(e));
 
-      if (outOfDate) {
+      if (away) {
         // 把这次请求的"遗迹"存回它自己的会话：有半截回复就标 stopped，
         // 一个字都没有就只留用户的提问。当前界面一个字都不动。
         const base = compactedDisplay ?? display;
@@ -551,8 +598,8 @@ export function Chat({
           } else if (branchFrom) {
             // 重新生成：旧版本原样保留，不拿半截新内容污染它
             salvaged.push(branchFrom);
-          } else if (streamed.trim()) {
-            salvaged.push({ ...m, content: streamed, status: "stopped" });
+          } else if (live.text.trim()) {
+            salvaged.push({ ...m, content: live.text, status: "stopped" });
           }
         }
         if (requestSession !== discardedSessionRef.current) {
@@ -567,7 +614,7 @@ export function Chat({
       // 例外：正在重新生成的那条（branchFrom 非空）本来就有旧版本，
       // 更不能删——它的 id 被新占位复用了，删掉等于把用户之前的译文也抹了。
       setMessages((prev) => {
-        if (!streamed.trim()) {
+        if (!live.text.trim()) {
           if (branchFrom) {
             // 恢复成发起重新生成之前的样子：旧内容与旧版本都在
             return prev.map((m) =>
@@ -585,21 +632,20 @@ export function Chat({
     } finally {
       unlisten();
       if (unlistenRef.current === unlisten) unlistenRef.current = null;
-      // 只有"当前请求"才能收掉进行中状态：用户切走后这条请求还在后台跑，
-      // 新会话里可能已经发起了新的请求，不能被它误置成空闲。
-      if (activeIdRef.current === id) {
-        activeIdRef.current = "";
+      // 只清掉"自己"这一条：单在途下不会误伤别的请求，同时保持幂等
+      if (liveRef.current?.requestId === id) {
+        liveRef.current = null;
+        setLiveSessionId(null);
         // 清掉"进行中"的副本；已完成的思维链已经挂在消息上了
-        reasoningRef.current = "";
         setReasoning("");
-        setBusy(false);
       }
     }
   };
 
   const send = async () => {
     const text = input.trim();
-    if (!text || busy) return;
+    // 自己正在生成、或别的会话还占着唯一的推理名额，都不能发
+    if (!text || busy || anyGenerating) return;
 
     setInput("");
     const history: ChatMessage[] = [...messages, makeMessage("user", text)];
@@ -633,7 +679,7 @@ export function Chat({
    *    攒下多版译文，来回切换对比。丢掉旧版会让"试试另一种译法"变成不可逆操作。
    */
   const regenerateAt = async (id: string) => {
-    if (busy) return;
+    if (busy || anyGenerating) return;
     const at = indexOfMessage(messagesRef.current, id);
     const before = at > 0 ? messagesRef.current.slice(0, at) : [];
     if (before.length === 0 || before[before.length - 1].role !== "user") return;
@@ -691,7 +737,7 @@ export function Chat({
 
   /** 重试：最后一条提问没有拿到回复时（失败/中断），原样再发一次。 */
   const resendAt = async (id: string) => {
-    if (busy) return;
+    if (busy || anyGenerating) return;
     const at = indexOfMessage(messagesRef.current, id);
     const target = at >= 0 ? messagesRef.current[at] : undefined;
     if (!target || target.role !== "user") return;
@@ -710,6 +756,7 @@ export function Chat({
   const submitEdit = async () => {
     const draft = editing;
     if (!draft) return;
+    if (busy || anyGenerating) return;
     const text = draft.text.trim();
     if (!text) return;
 
@@ -728,18 +775,11 @@ export function Chat({
   /**
    * 切到另一个会话 / 开新会话时统一走这里。
    *
-   * 除了换 id 与消息，还要同步更新 ref 并让「代数」+1：仍在生成的请求
-   * 回来时会发现代数变了，于是只把结果存回它自己的会话，不再
-   * `setMessages` 覆盖现在这个——这就是"切换会话后还是上一个上下文"的根因。
+   * 请求现在挂在会话上：切走时它继续在后台跑，回写时按 `sessionIdRef`
+   * 判断是"更新界面"还是"安静存回原会话"，所以这里不再需要切换代数。
    */
   const enterSession = (id: string) => {
     sessionIdRef.current = id;
-    sessionEpochRef.current += 1;
-    // 旧请求的思维链不能再继续显示在新会话里
-    activeIdRef.current = "";
-    setReasoning("");
-    // 后台可能还有生成在跑，但它不该把新会话挡成"进行中"
-    setBusy(false);
     setSessionId(id);
     // 用量与错误都是"这个会话"的状态：有记录就恢复，没有就交回去
     // （没有真实用量的会话由 ContextMeter 按消息估算）
@@ -750,6 +790,10 @@ export function Chat({
     setInput(draftsRef.current.get(id) ?? "");
     setError("");
     setEditing(null);
+    // 目标会话若正在后台生成，切回来要能看到它的实时思维链；
+    // 其他情况下清空，别把上一个会话的思考留在界面上
+    const live = liveRef.current;
+    setReasoning(live && live.sessionId === id ? live.reasoning : "");
   };
 
   const switchSession = (id: string) => {
@@ -774,7 +818,24 @@ export function Chat({
     }
 
     enterSession(id);
-    setMessages(hydrateMessages(target.messages));
+    const hydrated = hydrateMessages(target.messages);
+    const live = liveRef.current;
+    if (live && live.sessionId === id) {
+      // 这个会话还在后台生成：把正在流式的回复接回列表末尾，
+      // 用户切回来就能接着看，也能点停止。占位的 pending 不落盘，
+      // 所以这里排除同 id 的重复项，避免与已存内容撞车。
+      setMessages([
+        ...hydrated.filter((m) => m.id !== live.replyId),
+        {
+          id: live.replyId,
+          role: "assistant",
+          content: live.text,
+          status: "pending",
+        },
+      ]);
+    } else {
+      setMessages(hydrated);
+    }
     // 会话里记的模型可能是翻译模型（或早已被移除），直接 setModel 会把
     // 一个不能对话的模型塞回输入区。只在它确实可用时才恢复。
     if (target.model && models.some((m) => m.id === target.model)) {
@@ -843,15 +904,12 @@ export function Chat({
           sessions={sessions}
           currentId={sessionId}
           currentTitle={sessionTitle}
+          generatingId={liveSessionId}
           onPick={switchSession}
           onNew={newSession}
           onDelete={removeSession}
           onDeleteAll={removeAllSessions}
         />
-
-        <span className="ml-auto truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-          对话自动保存在本地
-        </span>
       </div>
 
       {/* 消息列表 */}
@@ -860,37 +918,19 @@ export function Chat({
           <div className="flex h-full items-center justify-center px-4">
             {setupError ? (
               // 环境没就绪时给个"该怎么办"，而不是一行红字
-              <div className="max-w-[420px] text-center">
-                <p className="m-0 text-[13px]" style={{ color: "var(--text-muted)" }}>
-                  {setupError}
-                </p>
-                <p
-                  className="m-0 mt-1.5 text-[12px] leading-relaxed"
-                  style={{ color: "var(--text-muted)", opacity: 0.75 }}
-                >
-                  到「翻译」页安装推理运行时，或在右上角「设置」里确认模型目录已放入
-                  .gguf 模型。就绪后这里会自动出现模型。
-                </p>
-              </div>
+              <EmptyState
+                title={setupError}
+                description="到「翻译」页安装推理运行时，或在右上角「设置」里确认模型目录已放入 .gguf 模型。就绪后这里会自动出现模型。"
+              />
             ) : models.length === 0 && localModels.length > 0 ? (
               // 目录里有模型，但没有一个能用来说话——这种情况必须说清楚，
               // 否则用户会以为对话页坏了。
-              <div className="max-w-[460px] text-center">
-                <p className="m-0 text-[13px]" style={{ color: "var(--text-muted)" }}>
-                  当前模型目录里只有翻译专用模型，对话页用不了
-                </p>
-                <p
-                  className="m-0 mt-1.5 text-[12px] leading-relaxed"
-                  style={{ color: "var(--text-muted)", opacity: 0.75 }}
-                >
-                  翻译模型会把你的问题本身翻译掉，无法正常对话。
-                  请放一个通用对话模型（如 Qwen、Llama、Gemma）到模型目录，或继续用「翻译」页做译后加工。
-                </p>
-              </div>
+              <EmptyState
+                title="当前模型目录里只有翻译专用模型，对话页用不了"
+                description="翻译模型会把你的问题本身翻译掉，无法正常对话。请放一个通用对话模型（如 Qwen、Llama、Gemma）到模型目录，或继续用「翻译」页做译后加工。"
+              />
             ) : (
-              <p className="m-0 text-[13px]" style={{ color: "var(--text-muted)" }}>
-                选好模型后直接输入，发送时才会加载模型
-              </p>
+              <EmptyState title="选好模型后直接输入，发送时才会加载模型" />
             )}
           </div>
         )}
@@ -938,7 +978,7 @@ export function Chat({
                         <button
                           className="btn rounded px-1 py-0.5 font-medium disabled:opacity-40"
                           style={{ color: "var(--brand-text)" }}
-                          disabled={!editing.text.trim() || busy}
+                          disabled={!editing.text.trim() || busy || anyGenerating}
                           onClick={submitEdit}
                           title="保存并重新请求回答（Ctrl+Enter）"
                         >
@@ -985,7 +1025,7 @@ export function Chat({
                           {m.status === "stopped"
                             ? "已停止，回复可能不完整"
                             : m.status === "truncated"
-                              ? "达到输出上限，回复被截断（可调大上下文或调低思考档位后重试）"
+                              ? "达到输出上限，已截断。可增大上下文或降低思考强度后重试。"
                               : "生成中断，回复可能不完整"}
                         </span>
                       )}
@@ -1011,7 +1051,11 @@ export function Chat({
                             重试
                           </MsgAction>
                         )}
-                        <MsgAction onClick={() => deleteAt(m.id)} title="从上下文里移除这条提问">
+                        <MsgAction
+                          danger
+                          onClick={() => deleteAt(m.id)}
+                          title="从上下文里移除这条提问"
+                        >
                           删除
                         </MsgAction>
                       </>
@@ -1095,8 +1139,8 @@ export function Chat({
                 border: `1px solid ${active ? "var(--brand)" : "transparent"}`,
                 color: active ? "var(--brand-text)" : "var(--text-muted)",
               }}
-              title={action.prompt}
-              disabled={busy}
+              title={QUICK_HINT[action.key] ?? action.label}
+              disabled={busy || anyGenerating}
               onClick={() => setInstruction(active ? null : action)}
             >
               {action.label}
@@ -1116,38 +1160,10 @@ export function Chat({
           错误提示浮在输入框上方，不再参与排版，避免出错时把输入框顶上去一行 */}
       <div className="relative">
         {error && (
-          <div
-            className="absolute bottom-full left-0 right-0 z-20 mb-2 flex max-h-[32vh] items-start gap-2 overflow-auto rounded-lg border px-3 py-2 text-[12px] leading-relaxed shadow-lg"
-            style={{
-              background: "var(--surface)",
-              borderColor: "color-mix(in srgb, var(--danger) 38%, var(--border))",
-              color: "var(--danger)",
-            }}
-            role="alert"
-          >
-            <svg
-              className="mt-0.5 h-3.5 w-3.5 shrink-0"
-              viewBox="0 0 24 24"
-              fill="none"
-              aria-hidden
-            >
-              <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.8" />
-              <path
-                d="M12 7.5v6M12 16.5v.01"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-              />
-            </svg>
-            <span className="min-w-0 flex-1 break-words">{error}</span>
-            <button
-              className="shrink-0 rounded px-1 text-[14px] leading-none opacity-50 transition-opacity hover:opacity-100"
-              onClick={() => setError("")}
-              aria-label="关闭提示"
-              title="关闭"
-            >
-              ×
-            </button>
+          <div className="absolute bottom-full left-0 right-0 z-20 mb-2 max-h-[32vh] overflow-auto">
+            <Alert tone="error" onClose={() => setError("")}>
+              {error}
+            </Alert>
           </div>
         )}
 
@@ -1205,13 +1221,25 @@ export function Chat({
                     send();
                     return;
                   }
-                  // 标记为主动停止：失败路径据此关掉红条、把消息标成 stopped
-                  stoppedRef.current = true;
-                  abort(model).catch((e) => setError(String(e)));
+                  // 标记为主动停止：失败路径据此关掉红条、把消息标成 stopped。
+                  // 用请求自己的模型中断，避免用户中途换模型后停错。
+                  const live = liveRef.current;
+                  if (live) live.stopped = true;
+                  abort(live?.model ?? model).catch((e) => setError(String(e)));
                 }}
-                disabled={!busy && !model}
+                // 自己生成时按钮是「停止」；否则只有在有模型、且没有别的会话
+                // 占着唯一推理名额时才能发
+                disabled={!busy && (!model || anyGenerating)}
                 aria-label={busy ? "停止" : "发送"}
-                title={busy ? (load ? "停止加载" : "停止生成") : "发送（Enter）"}
+                title={
+                  busy
+                    ? load
+                      ? "停止加载"
+                      : "停止生成"
+                    : anyGenerating
+                      ? "另一个会话正在生成，先停止它再发送"
+                      : "发送（Enter）"
+                }
               >
                 {busy ? (
                   // 停止：一个方块，和发送的箭头区分开

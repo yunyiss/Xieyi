@@ -37,6 +37,10 @@ import {
 import { evaluateFit, type KvShape } from "../lib/modelFit";
 import { useTauriEvent } from "../lib/useTauriEvent";
 import { formatEta, formatSpeed, useSpeed } from "../lib/useSpeed";
+import { Alert } from "./ui/Alert";
+import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { Progress } from "./ui/Progress";
 
 /** 卡片当前处于哪个视觉状态。 */
 /**
@@ -295,19 +299,21 @@ function PresetRow({
           fit.level === "green"
             ? "var(--brand-text)"
             : fit.level === "yellow"
-              ? "var(--text-muted)"
+              ? "var(--warning)"
               : "var(--danger)";
-        const mark =
-          fit.level === "green" ? "✓ " : fit.level === "yellow" ? "◐ " : "⚠ ";
         return (
           <p
-            className="m-0 mt-1 text-[11px]"
+            className="m-0 mt-1 flex items-start gap-1.5 text-[11px]"
             style={{ color }}
             data-fit={fit.level}
             title={`按 ${PRESET_ESTIMATE_CTX} 上下文估算；实际取决于你为这个模型设置的上下文长度`}
           >
-            {mark}
-            {fit.text}
+            <span
+              className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ background: color }}
+              aria-hidden
+            />
+            <span>{fit.text}</span>
           </p>
         );
       })()}
@@ -329,18 +335,7 @@ function PresetRow({
       {/* 进度条：下载中 / 校验中 显示 */}
       {(phase.kind === "downloading" || phase.kind === "verifying") && (
         <div className="mt-2">
-          <div
-            className="h-1 overflow-hidden rounded-full"
-            style={{ background: "var(--border)" }}
-          >
-            <div
-              className="h-full rounded-full transition-[width] duration-200"
-              style={{
-                width: `${pct ?? 0}%`,
-                background: "var(--brand)",
-              }}
-            />
-          </div>
+          <Progress value={pct ?? 0} label="模型下载进度" />
           <div
             className="mt-1 flex items-center justify-between text-[10px]"
             style={{ color: "var(--text-muted)" }}
@@ -363,15 +358,11 @@ function PresetRow({
       {/* 已暂停：已下多少 + 可续传 */}
       {phase.kind === "paused" && (
         <div className="mt-2">
-          <div
-            className="h-1 overflow-hidden rounded-full"
-            style={{ background: "var(--border)" }}
-          >
-            <div
-              className="h-full rounded-full"
-              style={{ width: `${pct ?? 0}%`, background: "var(--text-muted)" }}
-            />
-          </div>
+          <Progress
+            value={pct ?? 0}
+            tone="muted"
+            label="模型下载进度（已暂停）"
+          />
           <p className="m-0 mt-1 text-[10px]" style={{ color: "var(--text-muted)" }}>
             已暂停：{formatBytes(phase.downloaded)}（可续传）
           </p>
@@ -381,32 +372,15 @@ function PresetRow({
       {/* 操作行 */}
       <div className="mt-2 flex items-center gap-1.5">
         {phase.kind === "idle" && (
-          <button
-            className="btn h-7 rounded-md border px-2 text-[11px] disabled:opacity-50"
-            style={{
-              background: "var(--surface)",
-              borderColor: "var(--border)",
-              color: "var(--text)",
-            }}
-            onClick={start}
-            disabled={busyId !== null}
-          >
+          <Button size="sm" onClick={start} disabled={busyId !== null}>
             下载
-          </button>
+          </Button>
         )}
 
         {phase.kind === "downloading" && (
-          <button
-            className="btn h-7 rounded-md border px-2 text-[11px]"
-            style={{
-              background: "var(--surface)",
-              borderColor: "var(--border)",
-              color: "var(--text)",
-            }}
-            onClick={cancel}
-          >
+          <Button size="sm" onClick={cancel}>
             取消
-          </button>
+          </Button>
         )}
 
         {phase.kind === "verifying" && (
@@ -417,50 +391,27 @@ function PresetRow({
 
         {phase.kind === "paused" && (
           <>
-            <button
-              className="btn h-7 rounded-md border px-2 text-[11px] disabled:opacity-50"
-              style={{
-                background: "var(--surface)",
-                borderColor: "var(--border)",
-                color: "var(--text)",
-              }}
-              onClick={start}
-              disabled={busyId !== null}
-            >
+            <Button size="sm" onClick={start} disabled={busyId !== null}>
               继续下载
-            </button>
-            <button
-              className="btn h-7 rounded-md border px-2 text-[11px]"
-              style={{
-                background: "transparent",
-                borderColor: "var(--border)",
-                color: "var(--text-muted)",
-              }}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
               onClick={remove}
               title="删掉已下载的部分，释放磁盘空间"
             >
               删除
-            </button>
+            </Button>
           </>
         )}
 
-        {phase.kind === "installed" && (
-          <span
-            className="flex items-center gap-1 text-[11px]"
-            style={{ color: "var(--brand-text)" }}
-          >
-            ✓ 已安装
-          </span>
-        )}
+        {phase.kind === "installed" && <Badge tone="brand">已安装</Badge>}
       </div>
 
       {error && (
-        <p
-          className="m-0 mt-1.5 text-[10px] leading-relaxed"
-          style={{ color: "var(--danger)" }}
-        >
+        <Alert tone="error" className="mt-2 text-[11px]">
           {error}
-        </p>
+        </Alert>
       )}
     </li>
   );
@@ -741,18 +692,23 @@ export function PresetModels({
           aria-expanded={expanded}
         >
           {/* 三角用 CSS 边框画，不引图标库——这个项目一贯不引重依赖 */}
-          <span
+          <svg
+            width="10"
+            height="10"
+            viewBox="0 0 24 24"
+            fill="none"
             aria-hidden
-            style={{
-              display: "inline-block",
-              width: 0,
-              height: 0,
-              borderLeft: "3.5px solid transparent",
-              borderRight: "3.5px solid transparent",
-              borderTop: expanded ? "none" : "4px solid currentColor",
-              borderBottom: expanded ? "4px solid currentColor" : "none",
-            }}
-          />
+            className="shrink-0 opacity-60 transition-transform"
+            style={{ transform: expanded ? "rotate(180deg)" : "none" }}
+          >
+            <path
+              d="m6 9 6 6 6-6"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
           {expanded ? "收起" : `其他 ${others.length} 个档位`}
         </button>
       )}
