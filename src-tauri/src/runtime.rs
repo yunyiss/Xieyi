@@ -685,6 +685,14 @@ pub async fn install_runtime(
         .ok_or_else(|| "已有下载在进行，请等它完成或先取消".to_string())?;
 
     emit(&app, "downloading", 0, 0);
+    crate::logging::info(
+        "runtime",
+        format!(
+            "开始下载 {backend} 引擎：{} 个源 → {}",
+            urls.len(),
+            archive_path.display()
+        ),
+    );
     let app_for_progress = app.clone();
     let result = downloader::download_from_sources(
         &urls,
@@ -702,10 +710,14 @@ pub async fn install_runtime(
         // 取消不是失败：不发 failed 阶段（界面会弹红字），
         // `install_runtime` 的命令返回值仍是 Err，但文案是中性的。
         Err(downloader::DownloadError::Cancelled) => {
+            crate::logging::warn("runtime", "引擎下载被取消，已保留断点");
             emit(&app, "cancelled", 0, 0);
             return Err("已取消下载。已下载的部分保留，下次会继续".into());
         }
-        Err(e) => return Err(e.to_string()),
+        Err(e) => {
+            crate::logging::error("runtime", format!("引擎下载失败：{e}"));
+            return Err(e.to_string());
+        }
     };
 
     emit(&app, "verifying", 0, 0);

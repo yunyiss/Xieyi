@@ -22,6 +22,7 @@
 //!
 //! 填充步骤见 `PRESETS` 上方的注释。
 
+use crate::logging;
 use crate::sources::Source;
 use serde::Serialize;
 use std::path::Path;
@@ -323,6 +324,16 @@ pub async fn download_preset(app: tauri::AppHandle, id: String) -> Result<String
         return Err("这个预设没有可用的下载源".into());
     }
 
+    logging::info(
+        "preset",
+        format!(
+            "开始下载预设 {id}：{} 字节，{} 个源 → {}",
+            preset.size_bytes,
+            urls.len(),
+            dest.display()
+        ),
+    );
+
     let app_progress = app.clone();
     let id_for_event = preset.id.to_string();
     let expected = preset.sha256;
@@ -382,17 +393,20 @@ pub async fn download_preset(app: tauri::AppHandle, id: String) -> Result<String
                 let _ = crate::sources::remember_source(&app, *src);
             }
 
+            logging::info("preset", format!("预设 {id} 下载完成：{} 字节", done.bytes));
             emit_progress(&app, &id_for_event, "done", done.bytes, done.bytes, None);
             Ok(done.path.to_string_lossy().to_string())
         }
         // 取消不是失败：不发 failed 事件（那会弹红字），也不删 `.part`
         // ——保留它，用户再点下载就是续传。
         Err(crate::downloader::DownloadError::Cancelled) => {
+            logging::warn("preset", format!("预设 {id} 下载被取消，已保留断点"));
             emit_progress(&app, &id_for_event, "cancelled", 0, 0, None);
             Err("已取消下载，已下载的部分保留，下次可续传".into())
         }
         Err(e) => {
             let msg = e.to_string();
+            logging::error("preset", format!("预设 {id} 下载失败：{msg}"));
             emit_progress(&app, &id_for_event, "failed", 0, 0, Some(msg.clone()));
             Err(msg)
         }

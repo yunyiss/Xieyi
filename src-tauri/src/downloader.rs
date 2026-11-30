@@ -58,6 +58,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
+use crate::logging;
+
 /// 下载进度。`total == 0` 表示服务端没给 `Content-Length`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
@@ -212,6 +214,14 @@ where
         .as_ref()
         .filter(|m| m.version >= META_VERSION && !m.segments.is_empty())
     {
+        logging::info(
+            "download",
+            format!(
+                "发现分段续传记录：{} 片，总大小 {} 字节",
+                m.segments.len(),
+                m.total
+            ),
+        );
         match segmented_resume(url, &part, m, cancel, &mut *on_progress).await {
             // 分段全部完成：交给统一收尾做校验与改名
             Ok(true) => {
@@ -399,15 +409,36 @@ where
 
     let mut failures: Vec<String> = Vec::new();
 
+    logging::info(
+        "download",
+        format!(
+            "开始下载 {}（{} 个源，期望 sha256={}）",
+            dest.display(),
+            urls.len(),
+            expected_sha256.unwrap_or("(未提供)")
+        ),
+    );
+
     for (i, url) in urls.iter().enumerate() {
         let is_last = i + 1 == urls.len();
+        logging::info(
+            "download",
+            format!("尝试第 {}/{} 个源：{}", i + 1, urls.len(), safe_url(url)),
+        );
 
         match download(url, dest, expected_sha256, cancel, &mut on_progress).await {
-            Ok(d) => return Ok(d),
+            Ok(d) => {
+                logging::info(
+                    "download",
+                    format!("下载成功：{} 字节，来自第 {} 个源", d.bytes, i + 1),
+                );
+                return Ok(d);
+            }
             // 取消立刻上抛：绝不能换源重试，用户已经不要了
             Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
             // 本源自动重下一次后仍不一致：换一个镜像大概率是好的
             Err(DownloadError::Checksum(e)) => {
+                logging::warn("download", format!("第 {} 个源校验失败：{}", i + 1, e));
                 failures.push(format!("第 {} 个源校验失败：{e}", i + 1));
                 if is_last {
                     let detail = failures.join("；");
@@ -421,12 +452,17 @@ where
                 let _ = tokio::fs::remove_file(meta_path(&part_path(dest))).await;
             }
             Err(DownloadError::Failed(e)) => {
+                logging::warn("download", format!("第 {} 个源失败：{}", i + 1, e));
                 failures.push(format!("第 {} 个源失败：{e}", i + 1));
 
                 // 只有"源不通"才值得换源。传输中卡死这类错误已经在
                 // download() 里保留了 .part，换源会丢掉进度，所以不换。
                 if is_last || !should_try_next_source(&e) {
                     let detail = failures.join("；");
+                    logging::error(
+                        "download",
+                        format!("下载失败（已尝试 {} 个源）：{}", urls.len(), detail),
+                    );
                     return Err(DownloadError::Failed(format!(
                         "{detail}。已尝试 {} 个源。\n\
                          若网络受限，可在设置里手动指定下载源，\
@@ -436,8 +472,14 @@ where
                 }
                 // 换源前清掉可能残留的半截文件：不同源的内容若不一致，
                 // 拼起来必然是坏的。元信息一起删，避免下游误判可续传。
-                let _ = tokio::fs::remove_file(part_path(dest)).await;
-                let _ = tokio::fs::remove_file(meta_path(&part_path(dest))).await;
+                //
+                // 但有期望哈希时**保留 .part**：内容身份由 SHA-256 决定，
+                // 下一个源如果支持 Range 就能直接续传，不用从零重下。
+                // 这是「魔搭下到 90% 后换 HuggingFace」不再白费的关键。
+                if expected_sha256.is_none() {
+                    let _ = tokio::fs::remove_file(part_path(dest)).await;
+                    let _ = tokio::fs::remove_file(meta_path(&part_path(dest))).await;
+                }
             }
         }
     }
@@ -460,6 +502,14 @@ fn should_try_next_source(err: &str) -> bool {
     }
     // 传输中断、写入失败、校验失败：不换源
     false
+}
+
+/// 日志里只保留 URL 的路径部分，去掉签名参数。
+///
+/// 魔搭的下载地址会 302 到带 `auth_key` 的 CDN，签名参数既长又敏感；
+/// 日志里记原始 URL 就够了，排查时看路径即可。
+fn safe_url(url: &str) -> String {
+    url.split(['?', '#']).next().unwrap_or(url).to_string()
 }
 
 /// 连接超时：连不上就换源。
@@ -922,6 +972,10 @@ async fn probe_range(url: &str, if_range: Option<&str>) -> Result<RangeProbe, Do
 
     if status == reqwest::StatusCode::PARTIAL_CONTENT {
         if let Some(total) = content_range_total(&resp) {
+            logging::info(
+                "download",
+                format!("Range 探测：HTTP 206，支持分段，总大小 {total} 字节"),
+            );
             return Ok(RangeProbe {
                 total,
                 ranged: true,
@@ -930,6 +984,7 @@ async fn probe_range(url: &str, if_range: Option<&str>) -> Result<RangeProbe, Do
             });
         }
         // 206 但总大小是 `*`：无法切分片，退到单流重新请求一次。
+        logging::warn("download", "Range 探测：HTTP 206，但总大小未知，回退单流");
         return Ok(RangeProbe {
             total: 0,
             ranged: false,
@@ -940,6 +995,10 @@ async fn probe_range(url: &str, if_range: Option<&str>) -> Result<RangeProbe, Do
 
     if status.is_success() {
         let total = resp.content_length().unwrap_or(0);
+        logging::info(
+            "download",
+            format!("Range 探测：HTTP {status}，不支持分段，总大小 {total} 字节"),
+        );
         return Ok(RangeProbe {
             total,
             ranged: false,
@@ -948,6 +1007,13 @@ async fn probe_range(url: &str, if_range: Option<&str>) -> Result<RangeProbe, Do
         });
     }
 
+    logging::warn(
+        "download",
+        format!(
+            "Range 探测失败：HTTP {status}，Content-Type={}",
+            content_type(&resp)
+        ),
+    );
     Err(DownloadError::Failed(format!(
         "下载失败，HTTP {status}。可尝试更换下载源或检查网络。"
     )))
@@ -987,8 +1053,14 @@ fn plan_segments(total: u64) -> Vec<SegmentMeta> {
     out
 }
 
-fn segment_workers(_total: u64) -> usize {
-    SEGMENT_WORKERS
+fn segment_workers(url: &str) -> usize {
+    // 魔搭对高频 Range 请求比较敏感，8 并发容易在快下完时触发限流。
+    // 4 并发仍然明显快于单流，但请求密度减半。
+    if url.contains("modelscope.cn") {
+        4
+    } else {
+        SEGMENT_WORKERS
+    }
 }
 
 /// 运行时的一片状态。`done` 用原子量，worker 写、协调者读快照。
@@ -1177,7 +1249,16 @@ where
     let stop = Arc::new(AtomicBool::new(false));
     let throttled = Arc::new(AtomicBool::new(false));
 
-    let max_workers = segment_workers(total).min(queue.lock().map(|q| q.len()).unwrap_or(1).max(1));
+    let max_workers = segment_workers(url).min(queue.lock().map(|q| q.len()).unwrap_or(1).max(1));
+    logging::info(
+        "download",
+        format!(
+            "分段下载：{} 字节，{} 片，最多 {} 连接",
+            total,
+            segs.len(),
+            max_workers
+        ),
+    );
 
     let mut inflight: FuturesUnordered<WorkerFut<'_>> = FuturesUnordered::new();
 
@@ -1322,13 +1403,42 @@ async fn run_worker(
                 Ok(()) => break,
                 Err(SegmentError::Cancelled) => return Err(DownloadError::Cancelled),
                 Err(SegmentError::Throttled(wait)) => {
+                    if attempt >= SEGMENT_RETRIES {
+                        return Err(DownloadError::Failed(format!(
+                            "下载失败，HTTP 异常（分片 {}-{} 被限流/返回 200，重试 {} 次仍失败）",
+                            seg.begin, seg.end, SEGMENT_RETRIES
+                        )));
+                    }
+                    attempt += 1;
+                    logging::warn(
+                        "download",
+                        format!(
+                            "分片 {}-{} 被限流/返回异常 200，{}s 后重试（{}/{}）",
+                            seg.begin,
+                            seg.end,
+                            wait.as_secs(),
+                            attempt,
+                            SEGMENT_RETRIES
+                        ),
+                    );
                     tokio::time::sleep(wait).await;
                 }
                 Err(SegmentError::Fatal(msg)) => {
                     if attempt >= SEGMENT_RETRIES {
+                        logging::error(
+                            "download",
+                            format!("分片 {}-{} 最终失败：{}", seg.begin, seg.end, msg),
+                        );
                         return Err(DownloadError::Failed(msg));
                     }
                     attempt += 1;
+                    logging::warn(
+                        "download",
+                        format!(
+                            "分片 {}-{} 失败，{}s 后重试（{}/{}）：{}",
+                            seg.begin, seg.end, attempt, attempt, SEGMENT_RETRIES, msg
+                        ),
+                    );
                     tokio::time::sleep(Duration::from_secs(attempt as u64)).await;
                 }
             }
@@ -1366,7 +1476,10 @@ async fn fetch_segment(
 
     let mut req = http_client()
         .get(url)
-        .header(reqwest::header::RANGE, format!("bytes={start}-{end}"));
+        .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+        // 不让中间层压缩响应：压缩后的 Content-Length 与文件偏移对不上，
+        // 也会让「200 是否等于完整文件」的判断失真。
+        .header(reqwest::header::ACCEPT_ENCODING, "identity");
     if let Some(tag) = etag {
         req = req.header(reqwest::header::IF_RANGE, tag);
     }
@@ -1386,15 +1499,72 @@ async fn fetch_segment(
             .and_then(|s| s.trim().parse::<u64>().ok())
             .map(Duration::from_secs)
             .unwrap_or(Duration::from_secs(3));
+        logging::warn(
+            "download",
+            format!("分片 {start}-{end} 被限流（429），等待 {}s", wait.as_secs()),
+        );
         return Err(SegmentError::Throttled(wait));
     }
+
+    if status == reqwest::StatusCode::OK {
+        let ct = content_type(&resp);
+        let len = resp.content_length();
+        logging::warn(
+            "download",
+            format!(
+                "分片 {start}-{end} 收到 200（len={len:?}, ct={ct}），可能被限流或源忽略了 Range"
+            ),
+        );
+
+        // HTML 页面几乎可以确定是风控/登录页，不能写进模型文件。
+        if ct.to_ascii_lowercase().contains("text/html") {
+            throttled.store(true, Ordering::Relaxed);
+            return Err(SegmentError::Throttled(Duration::from_secs(5)));
+        }
+
+        // 响应长度覆盖到本片末尾：服务端把整个文件发回来了。
+        // 从 0 读到 start，跳过已有部分，只补本片缺的字节。
+        if let Some(len) = len
+            && len > end
+        {
+            logging::info(
+                "download",
+                format!("分片 {start}-{end} 改用完整响应补齐，保留已下进度"),
+            );
+            return fill_segment_from_full(resp, file, start, end, seg, total_done, cancel, stop)
+                .await;
+        }
+
+        throttled.store(true, Ordering::Relaxed);
+        return Err(SegmentError::Throttled(Duration::from_secs(3)));
+    }
+
     if status != reqwest::StatusCode::PARTIAL_CONTENT {
-        return Err(SegmentError::Fatal(format!(
-            "下载失败，HTTP {status}。可尝试更换下载源或检查网络。"
-        )));
+        let ct = content_type(&resp);
+        let len = resp.content_length();
+        logging::warn(
+            "download",
+            format!("分片 {start}-{end} 返回 HTTP {status}（len={len:?}, ct={ct}）"),
+        );
+
+        // 源上确实没有这个文件：交给上层换源。
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+            return Err(SegmentError::Fatal(format!(
+                "下载失败，HTTP {status}（源上可能没有这个文件）"
+            )));
+        }
+
+        // 403（签名过期/风控）、408、5xx 都先按可重试处理，
+        // 下一次请求会重新走 302，拿到新的签名地址。
+        throttled.store(true, Ordering::Relaxed);
+        return Err(SegmentError::Throttled(Duration::from_secs(3)));
     }
 
     if content_range_start(&resp) != Some(start) {
+        logging::warn(
+            "download",
+            format!("分片 {start}-{end} 的 Content-Range 起点不一致，丢弃本次响应"),
+        );
         return Err(SegmentError::Fatal(
             "服务器返回的分段起点与请求不一致，已停止以免拼出坏文件。".into(),
         ));
@@ -1436,6 +1606,79 @@ async fn fetch_segment(
         )));
     }
     Ok(())
+}
+
+/// 服务端对 Range 请求返回 200（整个文件）时，用这份响应补齐当前分片。
+///
+/// 从响应开头读到 `start` 之前的内容全部丢弃，只把 `[start, end]` 写入
+/// 文件的正确偏移。这样已经下好的 90% 不会作废，也不需要换源重来。
+#[allow(clippy::too_many_arguments)]
+async fn fill_segment_from_full(
+    resp: reqwest::Response,
+    file: &mut tokio::fs::File,
+    start: u64,
+    end: u64,
+    seg: &SegState,
+    total_done: &AtomicU64,
+    cancel: Option<&AtomicBool>,
+    stop: &AtomicBool,
+) -> Result<(), SegmentError> {
+    let mut pos = 0u64;
+    let mut stream = resp.bytes_stream();
+
+    while let Some(chunk) = stream.next().await {
+        if stop.load(Ordering::Relaxed) || cancelled(cancel) {
+            return Err(SegmentError::Cancelled);
+        }
+        let chunk = chunk.map_err(|e| SegmentError::Fatal(format!("下载中断: {e}")))?;
+        if chunk.is_empty() {
+            continue;
+        }
+
+        let chunk_start = pos;
+        let chunk_end = pos + chunk.len() as u64 - 1;
+        if chunk_end >= start {
+            let from = start.max(chunk_start);
+            let to = end.min(chunk_end);
+            if from <= to {
+                let off = (from - chunk_start) as usize;
+                let take = (to - from + 1) as usize;
+                file.seek(std::io::SeekFrom::Start(from))
+                    .await
+                    .map_err(|e| SegmentError::Fatal(format!("定位写入位置失败: {e}")))?;
+                file.write_all(&chunk[off..off + take])
+                    .await
+                    .map_err(|e| SegmentError::Fatal(format!("写入文件失败: {e}")))?;
+                seg.done.fetch_add(take as u64, Ordering::Relaxed);
+                total_done.fetch_add(take as u64, Ordering::Relaxed);
+            }
+        }
+
+        pos = chunk_end + 1;
+        if pos > end {
+            break;
+        }
+    }
+
+    file.flush()
+        .await
+        .map_err(|e| SegmentError::Fatal(format!("写入文件失败: {e}")))?;
+
+    if seg.remaining() > 0 {
+        return Err(SegmentError::Fatal(
+            "服务端返回 200，但响应长度不足以补齐本片".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 读 Content-Type；缺失时返回占位串，便于日志判断。
+fn content_type(resp: &reqwest::Response) -> String {
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("(未知)")
+        .to_string()
 }
 
 /// 把当前各片进度写成 meta 快照。
@@ -1912,6 +2155,116 @@ mod tests {
         });
 
         (format!("http://{addr}/file.bin"), log)
+    }
+
+    #[test]
+    fn modelscope_uses_fewer_workers() {
+        assert_eq!(
+            segment_workers("https://modelscope.cn/models/x/resolve/master/a.gguf"),
+            4
+        );
+        assert_eq!(
+            segment_workers("https://huggingface.co/x/resolve/main/a.gguf"),
+            SEGMENT_WORKERS
+        );
+    }
+
+    /// 服务端在分片阶段突然返回 200（完整文件）时，不能失败、不能换源，
+    /// 要用这份完整响应把当前分片补齐，保留已下进度。
+    #[tokio::test]
+    async fn segment_200_fills_from_full_body_without_losing_progress() {
+        let total = SEGMENT_MIN_TOTAL;
+        let url = spawn_ignore_range_after_probe(total);
+        let dir = temp_dir("xieyi-ignore-range");
+        let dest = dir.join("file.bin");
+
+        let result = download_from_sources(&[url], &dest, None, None, |_| {}).await;
+        assert!(result.is_ok(), "应成功补齐，实际：{result:?}");
+
+        let data = tokio::fs::read(&dest).await.unwrap();
+        assert_eq!(data.len(), total as usize);
+        assert!(pattern_matches(&data), "内容应与偏移模式一致");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 起一个"探测支持 Range、后续分片却返回 200 完整文件"的服务。
+    ///
+    /// 模拟魔搭/CDN 在下载后段忽略 Range 的行为：第一次 `bytes=0-0`
+    /// 返回 206，让客户端进入分段模式；之后所有 Range 请求都返回 200 +
+    /// 完整文件，用来验证「不换源、不丢进度、用完整响应补齐分片」。
+    fn spawn_ignore_range_after_probe(total: u64) -> String {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+
+        std::thread::spawn(move || {
+            for sock in listener.incoming() {
+                let Ok(mut sock) = sock else { continue };
+                let count = count.clone();
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 1024];
+                    loop {
+                        let Ok(n) = sock.read(&mut tmp) else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buf).to_string();
+                    let has_range = head
+                        .lines()
+                        .any(|l| l.to_ascii_lowercase().starts_with("range: bytes="));
+
+                    // 第一次（探测）给 206；之后即使带 Range 也给 200 完整文件。
+                    let seq = count.fetch_add(1, Ordering::SeqCst);
+                    let probe = seq == 0 && has_range;
+                    let (start, end, status) = if probe {
+                        (0, 0, 206)
+                    } else {
+                        (0, total - 1, 200)
+                    };
+                    let len = end - start + 1;
+                    let header = if status == 206 {
+                        format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {len}\r\n\
+                             Content-Range: bytes {start}-{end}/{total}\r\n\
+                             Accept-Ranges: bytes\r\nETag: \"v1\"\r\n\
+                             Content-Type: application/octet-stream\r\n\r\n"
+                        )
+                    } else {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\
+                             Accept-Ranges: bytes\r\nETag: \"v1\"\r\n\
+                             Content-Type: application/octet-stream\r\n\r\n"
+                        )
+                    };
+                    if sock.write_all(header.as_bytes()).is_err() {
+                        return;
+                    }
+
+                    let mut pos = start;
+                    while pos <= end {
+                        let n = ((end - pos + 1) as usize).min(64 * 1024);
+                        let body: Vec<u8> =
+                            (0..n).map(|i| ((pos + i as u64) % 251) as u8).collect();
+                        if sock.write_all(&body).is_err() {
+                            return;
+                        }
+                        pos += n as u64;
+                    }
+                });
+            }
+        });
+
+        format!("http://{addr}/file.bin")
     }
 
     fn pattern_matches(data: &[u8]) -> bool {
