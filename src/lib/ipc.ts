@@ -99,6 +99,9 @@ export interface RuntimeProgress {
   percent: number;
 }
 
+/** 点窗口关闭按钮时的行为。 */
+export type CloseBehavior = "ask" | "quit" | "tray";
+
 export interface Settings {
   ttlSecs: number;
   gpuLayers: number;
@@ -110,6 +113,8 @@ export interface Settings {
   preload: boolean;
   /** 预加载哪个模型；`null` 表示按「常驻 → 第一个」回退 */
   preloadModel: string | null;
+  /** 关闭窗口时：每次询问 / 直接退出 / 收进托盘 */
+  closeBehavior?: CloseBehavior;
 }
 
 export interface LocalModel {
@@ -380,6 +385,20 @@ export const setPreload = (enabled: boolean) =>
 /** 指定预加载哪个模型；下次启动生效。 */
 export const setPreloadModel = (model: string) =>
   invoke<void>("set_preload_model", { model });
+
+/** 修改「关闭窗口时」的行为；持久化，立即生效。 */
+export const setCloseBehavior = (behavior: CloseBehavior) =>
+  invoke<void>("set_close_behavior", { behavior });
+
+/**
+ * 在关闭确认框里做出选择。
+ *
+ * `remember` 为 true 时把这次选择固定下来，之后不再询问。
+ */
+export const resolveClose = (
+  action: Exclude<CloseBehavior, "ask">,
+  remember: boolean,
+) => invoke<void>("resolve_close", { action, remember });
 /** 保存单个模型的上下文与思考开关；上下文改动需重启引擎。 */
 export const setModelParams = (model: string, ctx: number, thinking: ThinkingMode) =>
   invoke<{ ctx: number; thinking: ThinkingMode }>("set_model_params", {
@@ -617,6 +636,10 @@ export const onRuntimeProgress = (
   cb: (p: RuntimeProgress) => void,
 ): Promise<UnlistenFn> =>
   listen<RuntimeProgress>("runtime://progress", (e) => cb(e.payload));
+
+/** 用户点了窗口关闭按钮、后端在等一个选择。 */
+export const onCloseRequested = (cb: () => void): Promise<UnlistenFn> =>
+  listen("app://close-requested", () => cb());
 
 export const onToken = (cb: (p: TokenPayload) => void): Promise<UnlistenFn> =>
   listen<TokenPayload>("llm://token", (e) => cb(e.payload));

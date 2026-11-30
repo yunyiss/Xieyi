@@ -781,6 +781,8 @@ pub struct Settings {
     pub preload: bool,
     /// 预加载哪个模型；`None` 表示按「常驻 → 第一个」回退。
     pub preload_model: Option<String>,
+    /// 点窗口关闭按钮时的行为：`ask` / `quit` / `tray`。
+    pub close_behavior: String,
 }
 
 /// 启动时把持久化设置装回内存。
@@ -3070,6 +3072,7 @@ pub async fn get_settings(
         preload_model: paths::config_value(&app, "preloadModel")
             .and_then(|v| v.as_str().map(String::from))
             .filter(|s| !s.is_empty()),
+        close_behavior: crate::lifecycle::current(&app).as_str().to_string(),
     })
 }
 

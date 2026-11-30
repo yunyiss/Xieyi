@@ -27,9 +27,11 @@ import {
   setModelChatCapable,
   setPreload,
   setPreloadModel,
+  setCloseBehavior,
   setModelsDir,
   setPinned,
   setTtl,
+  type CloseBehavior,
   type DiscoveredRuntime,
   type GlossaryEntry,
   type LocalModel,
@@ -90,6 +92,18 @@ const LAYER_OPTIONS = [
   { value: 999, label: "全 GPU" },
   { value: 16, label: "混合 16 层" },
   { value: 0, label: "纯 CPU" },
+];
+
+/**
+ * 点窗口关闭按钮时的行为。
+ *
+ * 默认「每次询问」：第一次用的人不该被"点 X 就直接退出"或"点 X 没反应"
+ * 任何一种意外行为困住。固定过一次之后，在设置里还能改回来。
+ */
+const CLOSE_OPTIONS: { value: CloseBehavior; label: string }[] = [
+  { value: "ask", label: "每次询问" },
+  { value: "quit", label: "直接退出" },
+  { value: "tray", label: "后台运行（托盘）" },
 ];
 
 /** 可选的上下文档位：不超过模型原生上限，且保留当前值。 */
@@ -829,6 +843,16 @@ export function ModelDrawer({
     }
   };
 
+  const changeCloseBehavior = async (value: CloseBehavior) => {
+    setError("");
+    try {
+      await setCloseBehavior(value);
+      setSettings((prev) => (prev ? { ...prev, closeBehavior: value } : prev));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const changeLayers = async (value: number) => {
     setError("");
     try {
@@ -1080,6 +1104,37 @@ export function ModelDrawer({
           )}
 
           {tab === "general" && <StorageInfo refreshToken={engineToken} />}
+
+          {tab === "general" && (
+            <section className="mb-4">
+              <div className="section-title mb-1.5">窗口行为</div>
+
+              <div className="flex items-center gap-2 text-[12px]">
+                <span
+                  className="w-[64px] shrink-0"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  关闭窗口
+                </span>
+                <Select
+                  className="min-w-0 flex-1"
+                  size="sm"
+                  value={settings?.closeBehavior ?? "ask"}
+                  options={CLOSE_OPTIONS}
+                  onChange={(v) => changeCloseBehavior(v)}
+                  title="点窗口关闭按钮时的行为"
+                />
+              </div>
+
+              <p
+                className="m-0 mt-1 text-[11px] leading-relaxed"
+                style={{ color: "var(--text-muted)" }}
+              >
+                选「后台运行」后窗口收进系统托盘，推理进程继续待命，
+                可从托盘菜单恢复或退出。
+              </p>
+            </section>
+          )}
 
           {tab === "engine" && (
           <section className="mb-4">

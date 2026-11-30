@@ -5,6 +5,7 @@ mod downloader;
 mod engine_log;
 mod hardware;
 mod job_object;
+mod lifecycle;
 mod logging;
 mod models;
 mod params;
@@ -536,6 +537,13 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(service::AppState::default())
+        // 关闭窗口按用户选择处理：退出 / 收进托盘 / 先问一句。
+        // 必须在窗口建好之前注册，否则首次点 X 会按 Tauri 默认直接关掉。
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                lifecycle::on_close_requested(window, api);
+            }
+        })
         .setup(|app| {
             // 窗口在配置里设了 `create: false`，所以 Tauri 不会自动建。
             // 这样创建失败的错误落到我们手里，而不是变成 panic。
@@ -546,6 +554,11 @@ pub fn run() {
             }
 
             service::load_settings(app.handle());
+
+            // 托盘建不起来不阻断启动：只是「后台运行」会退化成最小化
+            if let Err(e) = lifecycle::init_tray(app.handle()) {
+                logging::warn("window", format!("创建系统托盘失败: {e}"));
+            }
 
             // 配置里没有引擎、磁盘上却有 —— 认回来。
             //
@@ -579,6 +592,8 @@ pub fn run() {
             runtime::resolve_server_path,
             runtime::discover_runtimes,
             runtime::delete_runtime_partial,
+            lifecycle::set_close_behavior,
+            lifecycle::resolve_close,
             service::service_status,
             service::start_service,
             service::stop_service,
@@ -640,6 +655,18 @@ pub fn run() {
             std::process::exit(1);
         })
         .run(|app, event| {
+            // macOS：点 Dock 图标时把收进后台的窗口叫回来
+            #[cfg(target_os = "macos")]
+            if matches!(
+                &event,
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                }
+            ) {
+                lifecycle::show_main_window(app);
+            }
+
             if let tauri::RunEvent::Exit = event {
                 logging::info("app", "退出，回收推理进程树");
                 service::shutdown_blocking(app, std::time::Duration::from_secs(3));

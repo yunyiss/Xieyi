@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTheme } from "./lib/useTheme";
 import { ModelDrawer, type DrawerTab } from "./components/ModelDrawer";
+import { CloseConfirm } from "./components/CloseConfirm";
 import { ThemeMenu } from "./components/ThemeMenu";
 import { Onboarding } from "./components/Onboarding";
 import { StatusBar } from "./components/StatusBar";
@@ -338,6 +339,9 @@ function App() {
         onClose={() => setDrawerOpen(false)}
         onChanged={() => setRefreshSignal((n) => n + 1)}
       />
+
+      {/* 点关闭按钮时由后端发事件唤出；盖在所有界面之上 */}
+      <CloseConfirm />
     </div>
   );
 }

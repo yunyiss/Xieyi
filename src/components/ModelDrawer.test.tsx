@@ -84,6 +84,7 @@ vi.mock("../lib/ipc", async (importOriginal) => {
     setGpuLayers: vi.fn(async () => {}),
     setPreload: vi.fn(async () => {}),
     setPreloadModel: vi.fn(async () => {}),
+    setCloseBehavior: vi.fn(async () => {}),
     setModelsDir: vi.fn(async () => "D:/models"),
     setPinned: vi.fn(async () => []),
     setModelParams: vi.fn(async () => ({
@@ -226,6 +227,22 @@ describe("ModelDrawer · 设置读写", () => {
     await waitFor(() => {
       expect(screen.getByText(/空闲 2 分钟释放/)).toBeInTheDocument();
     });
+  });
+
+  /**
+   * 「不再询问」固定下来的选择必须能在这里改回去。
+   * 否则用户点错一次，之后每次关窗都只能按那个行为走。
+   */
+  it("设置里可以修改关闭窗口的行为", async () => {
+    renderDrawer();
+
+    const trigger = await screen.findByTitle("点窗口关闭按钮时的行为");
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByText("后台运行（托盘）"));
+
+    await waitFor(() =>
+      expect(ipc.setCloseBehavior).toHaveBeenCalledWith("tray"),
+    );
   });
 
   /**
