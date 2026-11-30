@@ -10,14 +10,29 @@ use crate::sources;
 /// 固定的 llama.cpp 构建号。路由模式属于较新特性，必须 pin 版本而不是用 latest。
 pub const PINNED_VERSION: &str = "b12858";
 
+/// 回退版本：上一个长期使用过的稳定构建。AMD/Vulkan 等场景出问题时可以退回它。
+pub const LEGACY_VERSION: &str = "b11714";
+
 /// 已核对过的下载包校验值（按平台 + 后端区分）。
 ///
 /// 数据来源：llama.cpp 的 release 页面直接公布了每个 asset 的 sha256，
 /// 不用真的下载一遍。改 `PINNED_VERSION` 时必须同步更新这里——
 /// 有测试（`every_backend_has_a_sha256`）会强制检查。
 ///
-/// **没有记录的组合会跳过校验**，只保存实际哈希。新增后端时记得补。
-fn expected_sha256(backend: &str) -> Option<&'static str> {
+/// **动态版本（最新 / 手动指定）不在这张表里**：它们的哈希来自
+/// GitHub API 的 asset `digest`，见 [`fetch_asset_digest`]。
+fn expected_sha256(version: &str, backend: &str) -> Option<&'static str> {
+    if version == PINNED_VERSION {
+        return stable_sha256(backend);
+    }
+    if version == LEGACY_VERSION {
+        return legacy_sha256(backend);
+    }
+    None
+}
+
+/// 当前默认稳定版（`b12858`）的校验值。
+fn stable_sha256(backend: &str) -> Option<&'static str> {
     // 每个平台段都写成「表达式」而不是「语句 + return」：
     // 用块表达式时整段就是这个分支的值，与有没有 return 无关，
     // 也不会因为某个平台段多了 return 而让 clippy 在别的平台上报警
@@ -72,6 +87,315 @@ fn expected_sha256(backend: &str) -> Option<&'static str> {
         let _ = backend;
         None
     }
+}
+
+/// 回退稳定版（`b11714`）的校验值。
+fn legacy_sha256(backend: &str) -> Option<&'static str> {
+    #[cfg(target_os = "windows")]
+    {
+        match backend {
+            "cpu" => {
+                // llama-b11714-bin-win-cpu-x64.zip
+                Some("f78eded047061a3f86372db426797400a2f1bb0ec37868d5927dd820eb3386c0")
+            }
+            _ => {
+                // llama-b11714-bin-win-vulkan-x64.zip
+                Some("d4765447307f29fc0b4c8ae5b8b806c46b3e515d0ce5c2a54dd90d9b2c7a392f")
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        match backend {
+            "cpu" => {
+                // llama-b11714-bin-ubuntu-x64.tar.gz
+                Some("639059a1106e706810486285ec6d1d92c961f3f920ef78bbdd1ee359428679d0")
+            }
+            _ => {
+                // llama-b11714-bin-ubuntu-vulkan-x64.tar.gz
+                Some("a41bc4a20dc7935492a7a1216aa10c39ff7919349864873a46c74022bcd28a26")
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = backend;
+        if cfg!(target_arch = "x86_64") {
+            Some("f9c54c14c09e0530ff460029f463bc42ded15639f11752067a44a99db66a212d")
+        } else {
+            Some("063f58b7d8458d89eacb2f28a10a6d6e0efa2a81866690b0f6f8ebac6e3846bb")
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        let _ = backend;
+        None
+    }
+}
+
+/// 引擎版本选择存在 `config.json` 里的键。
+const CHANNEL_KEY: &str = "engineVersion";
+/// 手动指定的构建号（只在 `channel == "manual"` 时有意义）。
+const MANUAL_KEY: &str = "engineManualVersion";
+
+/// GitHub 上的 llama.cpp 仓库 API 根。
+const API_ROOT: &str = "https://api.github.com/repos/ggml-org/llama.cpp";
+
+/// 引擎版本来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EngineChannel {
+    /// 我们核对过的默认稳定版（`PINNED_VERSION`）
+    Stable,
+    /// 上一个长期使用的稳定版（`LEGACY_VERSION`），出问题时回退
+    Legacy,
+    /// 每次下载时取 GitHub 上最新的 `b*` 构建
+    Latest,
+    /// 用户自己填构建号
+    Manual,
+}
+
+impl EngineChannel {
+    fn parse(raw: &str) -> Self {
+        match raw {
+            "legacy" => Self::Legacy,
+            "latest" => Self::Latest,
+            "manual" => Self::Manual,
+            // 配置坏掉 / 未来新增值：回到我们核对过的默认版，不猜
+            _ => Self::Stable,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Legacy => "legacy",
+            Self::Latest => "latest",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+/// 构建号形如 `b12858`：b + 纯数字。
+fn is_build_tag(tag: &str) -> bool {
+    tag.starts_with('b') && tag.len() > 1 && tag[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+fn channel(app: &AppHandle) -> EngineChannel {
+    paths::config_value(app, CHANNEL_KEY)
+        .and_then(|v| v.as_str().map(EngineChannel::parse))
+        .unwrap_or(EngineChannel::Stable)
+}
+
+fn manual_version(app: &AppHandle) -> Option<String> {
+    paths::config_value(app, MANUAL_KEY)
+        .and_then(|v| v.as_str().map(String::from))
+        .filter(|s| is_build_tag(s))
+}
+
+/// 一次下载实际要装的版本 + 校验值。
+struct Target {
+    version: String,
+    /// `None` 表示不校验（上游没给 digest 的老 release）
+    sha256: Option<String>,
+}
+
+/// 按用户选择解析出这次要下载哪个版本。
+///
+/// `stable` / `legacy` 用内置的哈希表，不需要联网；`latest` / `manual`
+/// 必须问 GitHub API 拿 tag 与 asset digest——所以这两个档位在离线或
+/// GitHub 不可达时会明确报错，并提示改用稳定版。
+async fn resolve_target(app: &AppHandle, backend: &str) -> Result<Target, String> {
+    match channel(app) {
+        EngineChannel::Stable => Ok(Target {
+            version: PINNED_VERSION.to_string(),
+            sha256: expected_sha256(PINNED_VERSION, backend).map(String::from),
+        }),
+        EngineChannel::Legacy => Ok(Target {
+            version: LEGACY_VERSION.to_string(),
+            sha256: expected_sha256(LEGACY_VERSION, backend).map(String::from),
+        }),
+        EngineChannel::Manual => {
+            let tag = manual_version(app)
+                .ok_or("还没有填写手动版本号（例如 b12858），请先在设置里填写")?;
+            let sha256 = fetch_asset_digest(app, &tag, backend).await?;
+            Ok(Target {
+                version: tag,
+                sha256,
+            })
+        }
+        EngineChannel::Latest => {
+            let tag = fetch_latest_tag(app).await?;
+            let sha256 = fetch_asset_digest(app, &tag, backend).await?;
+            Ok(Target {
+                version: tag,
+                sha256,
+            })
+        }
+    }
+}
+
+/// GitHub API 客户端：带 User-Agent（GitHub 强制要求）与单次超时。
+fn api_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("Xieyi/", env!("CARGO_PKG_VERSION")))
+        // 每次只在单个地址上等 10 秒：直连失败后还要留时间走镜像
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+async fn get_json(url: &str) -> Result<serde_json::Value, String> {
+    let resp = api_client()
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("{e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {status}"));
+    }
+    resp.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("解析返回失败: {e}"))
+}
+
+/// 取 GitHub API 的 JSON，直连与加速镜像都试一遍。
+///
+/// ## 为什么必须带镜像
+///
+/// 引擎下载本身就有「直连几乎不可达、gh-proxy 稳定」的实测结论
+/// （见 `sources.rs`）。版本查询走的是同一个 GitHub 域名，国内用户
+/// 只给直连等于把「自动跟随最新 / 手动指定」两个档位直接废掉。
+///
+/// 顺序跟随用户当前的引擎下载源偏好：选了镜像就先走镜像，
+/// 否则先直连（海外用户少绕一跳）。
+async fn get_release_json(app: &AppHandle, path: &str) -> Result<serde_json::Value, String> {
+    let direct = format!("{API_ROOT}/{path}");
+    let mirrored = format!("{}/{}", sources::GITHUB_MIRROR, direct);
+
+    let prefer_mirror = sources::candidates_for(app, sources::Kind::Engine)
+        .first()
+        .is_some_and(|s| *s == sources::Source::GitHubMirror);
+
+    let urls = if prefer_mirror {
+        [mirrored, direct]
+    } else {
+        [direct, mirrored]
+    };
+
+    let mut last = String::new();
+    for url in urls {
+        match get_json(&url).await {
+            Ok(v) => return Ok(v),
+            Err(e) => last = format!("{url} → {e}"),
+        }
+    }
+
+    Err(format!(
+        "获取引擎版本信息失败（直连与镜像都不可用）：{last}\n\
+         可在「引擎版本」里改选「稳定版」，它不需要联网查询版本。"
+    ))
+}
+
+/// 取最新的 `b*` 构建 tag。
+///
+/// **不能用 `releases/latest`**：llama.cpp 会给 `v1.1.0` 这类版本也打
+/// release，而它只有 1 个资产，不是我们要的构建包。必须自己从列表里
+/// 过滤出 `b数字` 形式的 tag。
+async fn fetch_latest_tag(app: &AppHandle) -> Result<String, String> {
+    let list = get_release_json(app, "releases?per_page=30").await?;
+    let arr = list
+        .as_array()
+        .ok_or("GitHub 返回的 release 列表格式不对")?;
+    for release in arr {
+        if let Some(tag) = release["tag_name"].as_str()
+            && is_build_tag(tag)
+        {
+            return Ok(tag.to_string());
+        }
+    }
+    Err("GitHub 上没有找到 b 开头的构建版本，可先改选「稳定版」".into())
+}
+
+/// 取某个版本、当前平台包的 sha256（来自 asset 的 `digest`）。
+///
+/// 老 release 可能没有 `digest`，此时返回 `Ok(None)`：下载器会跳过
+/// 校验并记录实际哈希，不因为拿不到指纹就拒绝安装。
+async fn fetch_asset_digest(
+    app: &AppHandle,
+    version: &str,
+    backend: &str,
+) -> Result<Option<String>, String> {
+    let release = get_release_json(app, &format!("releases/tags/{version}")).await?;
+    let name = asset_name(version, backend);
+    let assets = release["assets"]
+        .as_array()
+        .ok_or("release 里没有 assets 字段")?;
+
+    let Some(asset) = assets
+        .iter()
+        .find(|a| a["name"].as_str() == Some(name.as_str()))
+    else {
+        return Err(format!(
+            "{version} 没有当前平台的发布包（{name}），换一个版本试试"
+        ));
+    };
+
+    Ok(asset["digest"]
+        .as_str()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .map(|s| s.to_lowercase()))
+}
+
+/// 设置页显示用：当前选择 + 两个内置版本的编号。
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineVersionSettings {
+    pub channel: String,
+    pub stable: String,
+    pub legacy: String,
+    pub manual: Option<String>,
+}
+
+#[tauri::command]
+pub fn engine_version_settings(app: AppHandle) -> EngineVersionSettings {
+    EngineVersionSettings {
+        channel: channel(&app).as_str().to_string(),
+        stable: PINNED_VERSION.to_string(),
+        legacy: LEGACY_VERSION.to_string(),
+        manual: manual_version(&app),
+    }
+}
+
+/// 修改引擎版本选择。只影响**下一次下载**，不自动重装。
+#[tauri::command]
+pub fn set_engine_version(
+    app: AppHandle,
+    channel: String,
+    manual: Option<String>,
+) -> Result<(), String> {
+    let parsed = match channel.as_str() {
+        "stable" => EngineChannel::Stable,
+        "legacy" => EngineChannel::Legacy,
+        "latest" => EngineChannel::Latest,
+        "manual" => EngineChannel::Manual,
+        other => return Err(format!("不支持的引擎版本来源：{other}")),
+    };
+
+    if parsed == EngineChannel::Manual {
+        let tag = manual.unwrap_or_default().trim().to_lowercase();
+        if !is_build_tag(&tag) {
+            return Err("手动版本要写成「b 加数字」，例如 b12858".into());
+        }
+        paths::set_config_value(&app, MANUAL_KEY, serde_json::json!(tag))?;
+    }
+
+    paths::set_config_value(&app, CHANNEL_KEY, serde_json::json!(parsed.as_str()))?;
+    crate::logging::info("runtime", format!("引擎版本来源已改为 {}", parsed.as_str()));
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -251,8 +575,8 @@ fn reset_install_dir(dest: &Path) -> Result<(), String> {
     ))
 }
 
-fn already_installed(root: &Path, backend: &str) -> Option<String> {
-    let dir = root.join(format!("llama-{PINNED_VERSION}-{backend}"));
+fn already_installed(root: &Path, backend: &str, version: &str) -> Option<String> {
+    let dir = root.join(format!("llama-{version}-{backend}"));
     find_executable(&dir).map(|_| dir.to_string_lossy().to_string())
 }
 
@@ -271,12 +595,12 @@ fn already_installed(root: &Path, backend: &str) -> Option<String> {
 /// 那个按钮在装好后会隐藏，走的永远是 `force = false`。
 ///
 /// 抽成独立函数是为了能单测——主流程要 `AppHandle`，测不了。
-fn reinstall_blocked(force: bool, root: &Path, backend: &str) -> Option<String> {
+fn reinstall_blocked(force: bool, root: &Path, backend: &str, version: &str) -> Option<String> {
     if force {
         // 明确要求重装：不做任何检查
         return None;
     }
-    already_installed(root, backend)
+    already_installed(root, backend, version)
 }
 
 /// 扫一遍 `runtime/downloads/`，累加所有未完成下载的字节数。
@@ -485,21 +809,19 @@ fn extract_archive(path: &std::path::Path, dest: &std::path::Path) -> Result<(),
 
 #[cfg(test)]
 fn asset_url_for(source: sources::Source, backend: &str) -> Result<String, String> {
-    asset_url_full(source, backend, None)
+    asset_url_full(source, backend, PINNED_VERSION, None)
 }
 
-/// 同 [`asset_url_for`]，但允许给 `Source::Custom` 指定镜像基地址。
-fn asset_url_full(
-    source: sources::Source,
-    backend: &str,
-    custom_base: Option<&str>,
-) -> Result<String, String> {
-    let v = PINNED_VERSION;
+/// 上游发布包的文件名。
+///
+/// 版本号参与文件名与 URL 路径；`latest` / 手动版本解析出 tag 后
+/// 也走同一个函数，保证三档的命名规则只有一份。
+fn asset_name(version: &str, backend: &str) -> String {
     let ext = archive_ext();
-    let name = if cfg!(target_os = "windows") {
+    if cfg!(target_os = "windows") {
         match backend {
-            "cpu" => format!("llama-{v}-bin-win-cpu-x64.{ext}"),
-            _ => format!("llama-{v}-bin-win-vulkan-x64.{ext}"),
+            "cpu" => format!("llama-{version}-bin-win-cpu-x64.{ext}"),
+            _ => format!("llama-{version}-bin-win-vulkan-x64.{ext}"),
         }
     } else if cfg!(target_os = "macos") {
         // 按架构取包：Intel Mac 不能跑 arm64 的 llama-server。
@@ -508,13 +830,23 @@ fn asset_url_full(
         } else {
             "arm64"
         };
-        format!("llama-{v}-bin-macos-{arch}.{ext}")
+        format!("llama-{version}-bin-macos-{arch}.{ext}")
     } else {
         match backend {
-            "cpu" => format!("llama-{v}-bin-ubuntu-x64.{ext}"),
-            _ => format!("llama-{v}-bin-ubuntu-vulkan-x64.{ext}"),
+            "cpu" => format!("llama-{version}-bin-ubuntu-x64.{ext}"),
+            _ => format!("llama-{version}-bin-ubuntu-vulkan-x64.{ext}"),
         }
-    };
+    }
+}
+
+/// 同 [`asset_url_for`]，但可以指定版本与 `Source::Custom` 的镜像基地址。
+fn asset_url_full(
+    source: sources::Source,
+    backend: &str,
+    version: &str,
+    custom_base: Option<&str>,
+) -> Result<String, String> {
+    let name = asset_name(version, backend);
 
     // URL 走 sources 模块拼，这样"换源"只有一个实现点。
     // 引擎目前只有 GitHub 一个真实来源（上游不在别处发 release），
@@ -522,7 +854,7 @@ fn asset_url_full(
     sources::resolve_with(
         source,
         "ggml-org/llama.cpp",
-        &format!("{v}/{name}"),
+        &format!("{version}/{name}"),
         custom_base,
     )
     .ok_or_else(|| "无法构造引擎下载地址".to_string())
@@ -582,13 +914,26 @@ pub async fn install_runtime(
     // vulkan 会让界面显示一个本机并不存在的后端，所以先换成实际标签。
     let backend = platform_backend(&backend);
 
+    // 先确定这次要装哪个版本。稳定版/回退版不联网；最新版/手动版会问
+    // GitHub API，拿不到就明确报错（不悄悄退回到另一个版本）。
+    let target = resolve_target(&app, &backend).await?;
+    crate::logging::info(
+        "runtime",
+        format!(
+            "引擎下载目标 {}（{}），校验值 {}",
+            target.version,
+            backend,
+            target.sha256.as_deref().unwrap_or("无（上游未提供）")
+        ),
+    );
+
     // 引擎目前只有 GitHub 一个真实来源（上游不在别处发 release），
     // 但走 candidates + download_from_sources 之后，将来加镜像
     // 只需要在 sources.rs 里补一个源，这里零改动。
     let custom = sources::custom_mirror(&app);
     let urls: Vec<String> = sources::candidates_for(&app, sources::Kind::Engine)
         .into_iter()
-        .filter_map(|src| asset_url_full(src, &backend, custom.as_deref()).ok())
+        .filter_map(|src| asset_url_full(src, &backend, &target.version, custom.as_deref()).ok())
         .collect();
     if urls.is_empty() {
         return Err("没有可用的引擎下载源".into());
@@ -608,7 +953,9 @@ pub async fn install_runtime(
      *
      * 换后端（vulkan → cuda）时这一层自然放行：路径按 backend 拼接。
      */
-    if let Some(existing) = reinstall_blocked(force.unwrap_or(false), &root, &backend) {
+    if let Some(existing) =
+        reinstall_blocked(force.unwrap_or(false), &root, &backend, &target.version)
+    {
         /*
          * **磁盘上已经有，就别报错——认回来。**
          *
@@ -625,7 +972,7 @@ pub async fn install_runtime(
             let probe = probe_exe(&exe);
             if probe.ok {
                 let info = RuntimeInfo {
-                    version: PINNED_VERSION.to_string(),
+                    version: target.version.clone(),
                     backend: backend.clone(),
                     server_path: exe.to_string_lossy().to_string(),
                     source: "adopted".into(),
@@ -664,7 +1011,8 @@ pub async fn install_runtime(
     paths::ensure(&downloads)?;
 
     let archive_path = downloads.join(format!(
-        "llama-{PINNED_VERSION}-{backend}.{}",
+        "llama-{}-{backend}.{}",
+        target.version,
         archive_ext()
     ));
 
@@ -698,7 +1046,7 @@ pub async fn install_runtime(
     let result = downloader::download_from_sources(
         &urls,
         &archive_path,
-        expected_sha256(&backend),
+        target.sha256.as_deref(),
         Some(gate.flag()),
         |p| {
             emit(&app_for_progress, "downloading", p.downloaded, p.total);
@@ -735,7 +1083,7 @@ pub async fn install_runtime(
 
     // 解压
     emit(&app, "extracting", 0, 0);
-    let dest = root.join(format!("llama-{PINNED_VERSION}-{backend}"));
+    let dest = root.join(format!("llama-{}-{backend}", target.version));
 
     /*
      * **先停掉正在运行的引擎。**
@@ -781,7 +1129,7 @@ pub async fn install_runtime(
     }
 
     let info = RuntimeInfo {
-        version: PINNED_VERSION.to_string(),
+        version: target.version.clone(),
         backend: backend.clone(),
         server_path: exe.to_string_lossy().to_string(),
         source: "downloaded".into(),
@@ -1176,24 +1524,30 @@ mod tests {
     /// 这条测试防止它再退化。
     #[test]
     fn every_backend_has_a_sha256() {
-        for backend in ["cpu", "vulkan"] {
-            let hash = expected_sha256(backend);
-            assert!(
-                hash.is_some(),
-                "{backend} 后端缺少 SHA-256，下载包将无法校验"
-            );
-            let hash = hash.unwrap();
-            assert_eq!(
-                hash.len(),
-                64,
-                "{backend} 的 SHA-256 长度应为 64，实际 {} 位：{hash}",
-                hash.len()
-            );
-            assert!(
-                hash.chars().all(|c| c.is_ascii_hexdigit()),
-                "{backend} 的 SHA-256 含非十六进制字符：{hash}"
-            );
+        // 两个内置版本都要有校验值：回退档不能变成"没校验就装"。
+        for version in [PINNED_VERSION, LEGACY_VERSION] {
+            for backend in ["cpu", "vulkan"] {
+                let hash = expected_sha256(version, backend);
+                assert!(
+                    hash.is_some(),
+                    "{version} 的 {backend} 后端缺少 SHA-256，下载包将无法校验"
+                );
+                let hash = hash.unwrap();
+                assert_eq!(
+                    hash.len(),
+                    64,
+                    "{version}/{backend} 的 SHA-256 长度应为 64，实际 {} 位：{hash}",
+                    hash.len()
+                );
+                assert!(
+                    hash.chars().all(|c| c.is_ascii_hexdigit()),
+                    "{version}/{backend} 的 SHA-256 含非十六进制字符：{hash}"
+                );
+            }
         }
+
+        // 动态版本不在这张表里，哈希来自 GitHub asset digest
+        assert!(expected_sha256("b99999", "vulkan").is_none());
     }
 
     /// macOS 不分后端（上游只按架构出包），但**必须**区分架构。
@@ -1506,12 +1860,12 @@ mod tests {
 
         // 不高抬贵手时：拦住
         assert!(
-            reinstall_blocked(false, &root, "vulkan").is_some(),
+            reinstall_blocked(false, &root, "vulkan", PINNED_VERSION).is_some(),
             "已装且未要求重装时应当拦住"
         );
         // 明确要求重装时：放行
         assert!(
-            reinstall_blocked(true, &root, "vulkan").is_none(),
+            reinstall_blocked(true, &root, "vulkan", PINNED_VERSION).is_none(),
             "force=true 必须放行，否则「重新下载」永远失败，引擎坏了没法自救"
         );
 
@@ -1525,8 +1879,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
 
-        assert!(reinstall_blocked(false, &root, "vulkan").is_none());
-        assert!(reinstall_blocked(true, &root, "vulkan").is_none());
+        assert!(reinstall_blocked(false, &root, "vulkan", PINNED_VERSION).is_none());
+        assert!(reinstall_blocked(true, &root, "vulkan", PINNED_VERSION).is_none());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1547,7 +1901,7 @@ mod tests {
 
         // 目录建好了但还没有可执行文件 → 不算装好（可能上次解压断了）
         assert!(
-            already_installed(&root, "vulkan").is_none(),
+            already_installed(&root, "vulkan", PINNED_VERSION).is_none(),
             "只有空目录不该算已安装"
         );
 
@@ -1559,7 +1913,8 @@ mod tests {
         };
         std::fs::write(dir.join(exe_name), b"fake").unwrap();
 
-        let found = already_installed(&root, "vulkan").expect("有可执行文件就该算已安装");
+        let found =
+            already_installed(&root, "vulkan", PINNED_VERSION).expect("有可执行文件就该算已安装");
         assert!(
             found.contains("vulkan"),
             "返回的路径要能看出是哪个后端：{found}"
@@ -1567,11 +1922,54 @@ mod tests {
 
         // 换个后端不该误报
         assert!(
-            already_installed(&root, "cuda").is_none(),
+            already_installed(&root, "cuda", PINNED_VERSION).is_none(),
             "cuda 没装过，不能被 vulkan 的存在误判"
         );
 
+        // 换了版本也不该误报：b11714 与 b12858 是两个目录
+        assert!(
+            already_installed(&root, "vulkan", LEGACY_VERSION).is_none(),
+            "别的版本装过，不等于所选版本装过"
+        );
+
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 版本来源只认四个值；配置被手改坏时回到稳定版，不猜。
+    #[test]
+    fn engine_channel_parses_known_values() {
+        assert_eq!(EngineChannel::parse("stable").as_str(), "stable");
+        assert_eq!(EngineChannel::parse("legacy").as_str(), "legacy");
+        assert_eq!(EngineChannel::parse("latest").as_str(), "latest");
+        assert_eq!(EngineChannel::parse("manual").as_str(), "manual");
+
+        assert_eq!(EngineChannel::parse("").as_str(), "stable");
+        assert_eq!(EngineChannel::parse("nightly").as_str(), "stable");
+        assert_eq!(EngineChannel::parse("LEGACY").as_str(), "stable");
+    }
+
+    /// 手动版本只接受 `b` + 纯数字，别把 `b12858.zip` 之类的输入放过去。
+    #[test]
+    fn build_tag_validation() {
+        assert!(is_build_tag("b12858"));
+        assert!(is_build_tag("b1"));
+
+        assert!(!is_build_tag(""));
+        assert!(!is_build_tag("b"));
+        assert!(!is_build_tag("12858"));
+        assert!(!is_build_tag("b12858a"));
+        assert!(!is_build_tag("b12 34"));
+        assert!(!is_build_tag(" v12858"));
+    }
+
+    /// 动态版本的下载地址必须按请求的版本拼，不能偷偷回落到 pin 版本。
+    #[test]
+    fn asset_url_uses_requested_version() {
+        let url =
+            asset_url_full(sources::Source::GitHub, "vulkan", "b11714", None).expect("应当能构造");
+        assert!(url.contains("/b11714/"), "路径要带版本：{url}");
+        let name = asset_name("b11714", "vulkan");
+        assert!(name.contains("llama-b11714-"), "文件名要带版本：{name}");
     }
 
     // ───────────── 未完成下载的统计与清理 ─────────────

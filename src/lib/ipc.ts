@@ -346,6 +346,31 @@ export const setManualRuntime = (serverPath: string) =>
  * 没有这个入口，取消几次之后那些半截包会永远占着磁盘且无从察觉。
  */
 export const deleteRuntimePartial = () => invoke<number>("delete_runtime_partial");
+/** 引擎版本的来源选择。 */
+export interface EngineVersionSettings {
+  channel: "stable" | "legacy" | "latest" | "manual";
+  /** 我们核对过的默认稳定版 */
+  stable: string;
+  /** 可回退的旧稳定版 */
+  legacy: string;
+  /** 手动指定的构建号（仅 manual 档有值） */
+  manual: string | null;
+}
+
+/** 读当前的引擎版本选择。 */
+export const getEngineVersionSettings = () =>
+  invoke<EngineVersionSettings>("engine_version_settings");
+
+/**
+ * 修改引擎版本来源。只影响下一次下载，不会自动重装。
+ *
+ * `manual` 只在 `channel === "manual"` 时需要，形如 `b12858`。
+ */
+export const setEngineVersion = (
+  channel: EngineVersionSettings["channel"],
+  manual: string | null = null,
+) => invoke<void>("set_engine_version", { channel, manual });
+
 /**
  * 把「文件或目录」解析成 llama-server 路径。
  *

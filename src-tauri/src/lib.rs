@@ -591,6 +591,8 @@ pub fn run() {
             runtime::set_manual_runtime,
             runtime::resolve_server_path,
             runtime::discover_runtimes,
+            runtime::engine_version_settings,
+            runtime::set_engine_version,
             runtime::delete_runtime_partial,
             lifecycle::set_close_behavior,
             lifecycle::resolve_close,

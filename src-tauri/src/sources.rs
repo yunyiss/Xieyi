@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 /// 选它是因为实测最稳（3/3 成功，完整下完 31 MB），且**内容不被篡改**
 /// （SHA-256 与官方一致）。其他候选的实测结果见 `Source::GitHubMirror`
 /// 的注释。
-const GITHUB_MIRROR: &str = "https://gh-proxy.com";
+pub const GITHUB_MIRROR: &str = "https://gh-proxy.com";
 
 /// 一个下载源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

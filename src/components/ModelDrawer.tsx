@@ -6,6 +6,7 @@ import { evaluateFit } from "../lib/modelFit";
 import {
   abort,
   discoverRuntimes,
+  getEngineVersionSettings,
   getGlossary,
   getRuntimeStatus,
   getSettings,
@@ -28,11 +29,13 @@ import {
   setPreload,
   setPreloadModel,
   setCloseBehavior,
+  setEngineVersion,
   setModelsDir,
   setPinned,
   setTtl,
   type CloseBehavior,
   type DiscoveredRuntime,
+  type EngineVersionSettings,
   type GlossaryEntry,
   type LocalModel,
   type MemoryInfo,
@@ -228,6 +231,11 @@ export function ModelDrawer({
   const [probeMsg, setProbeMsg] = useState<RuntimeProbe | null>(null);
   /** 扫描到的可切换引擎。 */
   const [discovered, setDiscovered] = useState<DiscoveredRuntime[]>([]);
+  /** 引擎版本来源（稳定版 / 回退版 / 最新 / 手动）。 */
+  const [engineVersion, setEngineVersionInfo] =
+    useState<EngineVersionSettings | null>(null);
+  /** 手动构建号的输入草稿（回车或点保存才提交）。 */
+  const [manualTag, setManualTag] = useState("");
 
   /**
    * 引擎下载进度。
@@ -343,6 +351,11 @@ export function ModelDrawer({
       setSettings(s);
       setRuntime(await getRuntimeStatus());
       setRuntimeLoaded(true);
+
+      // 版本选择是纯本地配置，读它不需要联网
+      const version = await getEngineVersionSettings();
+      setEngineVersionInfo(version);
+      setManualTag((prev) => prev || version.manual || "");
 
       const terms = await getGlossary();
       setGlossaryText(
@@ -853,6 +866,50 @@ export function ModelDrawer({
     }
   };
 
+  /**
+   * 切换引擎版本来源。
+   *
+   * **只写配置，不自动重装**：下载几十 MB 是有代价的动作，等用户点
+   * 「重新下载」时才真正安装所选版本。
+   */
+  const changeEngineChannel = async (
+    value: EngineVersionSettings["channel"],
+  ) => {
+    setError("");
+    // 手动档要等用户填完构建号才能落盘，先只切界面
+    if (value === "manual") {
+      setEngineVersionInfo((prev) =>
+        prev ? { ...prev, channel: "manual" } : prev,
+      );
+      setNotice("填写构建号后点「保存」，再点「重新下载」");
+      return;
+    }
+
+    try {
+      await setEngineVersion(value);
+      setEngineVersionInfo((prev) =>
+        prev ? { ...prev, channel: value } : prev,
+      );
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  /** 保存手动构建号（形如 b12858）。 */
+  const saveManualTag = async () => {
+    const tag = manualTag.trim().toLowerCase();
+    setError("");
+    try {
+      await setEngineVersion("manual", tag);
+      setEngineVersionInfo((prev) =>
+        prev ? { ...prev, channel: "manual", manual: tag } : prev,
+      );
+      setNotice(`已选择 ${tag}，点「重新下载」安装`);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const changeLayers = async (value: number) => {
     setError("");
     try {
@@ -907,6 +964,28 @@ export function ModelDrawer({
     if (pinned) return pinned;
     return local[0]?.id ?? "";
   })();
+
+  /** 版本来源下拉：编号来自后端，不在前端硬编码。 */
+  const versionOptions = engineVersion
+    ? [
+        {
+          value: "stable" as const,
+          label: `稳定版 ${engineVersion.stable}（推荐）`,
+        },
+        { value: "legacy" as const, label: `旧稳定版 ${engineVersion.legacy}` },
+        { value: "latest" as const, label: "自动跟随最新" },
+        { value: "manual" as const, label: "手动指定构建号" },
+      ]
+    : [];
+
+  const versionHint =
+    engineVersion?.channel === "legacy"
+      ? "上一个长期使用的稳定版；新版在部分显卡上出问题时可以退回它。"
+      : engineVersion?.channel === "latest"
+        ? "每次下载时向 GitHub 取当时最新的构建；需要能访问 GitHub API。"
+        : engineVersion?.channel === "manual"
+          ? "按填写的构建号下载；需要能访问 GitHub API 取校验值。"
+          : "已核对哈希的默认版本，下载不依赖 GitHub API。";
 
   return (
     <>
@@ -1174,6 +1253,73 @@ export function ModelDrawer({
               </span>
             </div>
           </section>
+          )}
+
+          {tab === "engine" && engineVersion && (
+            <section className="mb-4">
+              <div className="flex items-baseline gap-2">
+                <span className="section-title">引擎版本</span>
+                <span
+                  className="text-[10px]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  决定「下载引擎」装哪个版本
+                </span>
+              </div>
+
+              <div className="mt-1.5 flex items-center gap-2 text-[12px]">
+                <span
+                  className="w-[64px] shrink-0"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  来源
+                </span>
+                <Select
+                  className="min-w-0 flex-1"
+                  size="sm"
+                  value={engineVersion.channel}
+                  options={versionOptions}
+                  onChange={(v) => changeEngineChannel(v)}
+                  title="下载引擎时使用的版本来源"
+                />
+              </div>
+
+              {engineVersion.channel === "manual" && (
+                <div className="mt-1.5 flex items-center gap-2 text-[12px]">
+                  <span
+                    className="w-[64px] shrink-0"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    构建号
+                  </span>
+                  <input
+                    className="field min-w-0 flex-1 px-2 py-1 text-[12px]"
+                    value={manualTag}
+                    onChange={(e) => setManualTag(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void saveManualTag();
+                    }}
+                    placeholder="例如 b12858"
+                    aria-label="手动版本号"
+                  />
+                  <button
+                    className={btnClass}
+                    style={btnStyle}
+                    onClick={() => void saveManualTag()}
+                    disabled={busy !== ""}
+                  >
+                    保存
+                  </button>
+                </div>
+              )}
+
+              <p
+                className="m-0 mt-1 text-[11px] leading-relaxed"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {versionHint}
+              </p>
+            </section>
           )}
 
           {tab === "engine" && (

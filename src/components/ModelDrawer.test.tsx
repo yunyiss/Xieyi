@@ -95,6 +95,13 @@ vi.mock("../lib/ipc", async (importOriginal) => {
     setManualRuntime: vi.fn(async () => ({})),
     resolveServerPath: vi.fn(async (path: string) => path),
     discoverRuntimes: vi.fn(async () => []),
+    getEngineVersionSettings: vi.fn(async () => ({
+      channel: "stable",
+      stable: "b12858",
+      legacy: "b11714",
+      manual: null,
+    })),
+    setEngineVersion: vi.fn(async () => {}),
     probeVram: vi.fn(async () => null),
     // 「通用」页的硬件状态：不依赖真实硬件，给固定值
     probeTotalVram: vi.fn(async () => 8192),
@@ -214,6 +221,15 @@ describe("ModelDrawer · 设置读写", () => {
         chatOverride: null,
       },
     ] as never);
+
+    // 版本来源是纯本地配置：每条用例从「稳定版」开始
+    vi.mocked(ipc.getEngineVersionSettings).mockResolvedValue({
+      channel: "stable",
+      stable: "b12858",
+      legacy: "b11714",
+      manual: null,
+    });
+    vi.mocked(ipc.setEngineVersion).mockResolvedValue(undefined);
   });
 
   it("打开时读取设置，并把 TTL 档位显示出来", async () => {
@@ -242,6 +258,53 @@ describe("ModelDrawer · 设置读写", () => {
 
     await waitFor(() =>
       expect(ipc.setCloseBehavior).toHaveBeenCalledWith("tray"),
+    );
+  });
+
+  /**
+   * 引擎版本来源：默认稳定版，可回退到旧稳定版。
+   * 切换只写配置，不自动重装（下载几十 MB 不该由下拉偷偷触发）。
+   */
+  it("设置里可以切换引擎版本来源，但不会自动下载", async () => {
+    renderDrawer();
+    await openEngineTab();
+
+    const trigger = await screen.findByTitle("下载引擎时使用的版本来源");
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByText("旧稳定版 b11714"));
+
+    await waitFor(() =>
+      expect(ipc.setEngineVersion).toHaveBeenCalledWith("legacy"),
+    );
+    expect(ipc.installRuntime).not.toHaveBeenCalled();
+  });
+
+  /** 手动档：填构建号并保存，参数原样交给后端校验。 */
+  it("手动指定构建号会保存到后端", async () => {
+    let state = {
+      channel: "stable" as "stable" | "legacy" | "latest" | "manual",
+      stable: "b12858",
+      legacy: "b11714",
+      manual: null as string | null,
+    };
+    vi.mocked(ipc.getEngineVersionSettings).mockImplementation(async () => state);
+    vi.mocked(ipc.setEngineVersion).mockImplementation(async (channel, manual) => {
+      state = { ...state, channel, manual: manual ?? state.manual };
+    });
+
+    renderDrawer();
+    await openEngineTab();
+
+    const trigger = await screen.findByTitle("下载引擎时使用的版本来源");
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByText("手动指定构建号"));
+
+    const input = await screen.findByLabelText("手动版本号");
+    await userEvent.type(input, "b11714");
+    await userEvent.click(screen.getByText("保存"));
+
+    await waitFor(() =>
+      expect(ipc.setEngineVersion).toHaveBeenCalledWith("manual", "b11714"),
     );
   });
 
