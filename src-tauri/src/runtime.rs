@@ -7,13 +7,13 @@ use crate::paths;
 use crate::sources;
 
 /// 固定的 llama.cpp 构建号。路由模式属于较新特性，必须 pin 版本而不是用 latest。
-pub const PINNED_VERSION: &str = "b11714";
+pub const PINNED_VERSION: &str = "b12858";
 
 /// 已核对过的下载包校验值（按平台 + 后端区分）。
 ///
 /// 数据来源：llama.cpp 的 release 页面直接公布了每个 asset 的 sha256，
 /// 不用真的下载一遍。改 `PINNED_VERSION` 时必须同步更新这里——
-/// 有测试（`pinned_assets_all_have_hashes`）会强制检查。
+/// 有测试（`every_backend_has_a_sha256`）会强制检查。
 ///
 /// **没有记录的组合会跳过校验**，只保存实际哈希。新增后端时记得补。
 fn expected_sha256(backend: &str) -> Option<&'static str> {
@@ -25,12 +25,12 @@ fn expected_sha256(backend: &str) -> Option<&'static str> {
     {
         match backend {
             "cpu" => {
-                // llama-b11714-bin-win-cpu-x64.zip
-                Some("f78eded047061a3f86372db426797400a2f1bb0ec37868d5927dd820eb3386c0")
+                // llama-b12858-bin-win-cpu-x64.zip
+                Some("6be1a0b1e55219299935126468fe50f5b9b74656bbb940492627574dc1c77f31")
             }
             _ => {
-                // llama-b11714-bin-win-vulkan-x64.zip
-                Some("d4765447307f29fc0b4c8ae5b8b806c46b3e515d0ce5c2a54dd90d9b2c7a392f")
+                // llama-b12858-bin-win-vulkan-x64.zip
+                Some("377280d58527a80449248cdacbdd556f4f92e735e3b0de375dc60adf7380f0ed")
             }
         }
     }
@@ -39,12 +39,12 @@ fn expected_sha256(backend: &str) -> Option<&'static str> {
     {
         match backend {
             "cpu" => {
-                // llama-b11714-bin-ubuntu-x64.tar.gz
-                Some("639059a1106e706810486285ec6d1d92c961f3f920ef78bbdd1ee359428679d0")
+                // llama-b12858-bin-ubuntu-x64.tar.gz
+                Some("ad3157ecc1cc5be078d3b3928b425bd57dfea1b180e5788cc11bf3571aa9ece6")
             }
             _ => {
-                // llama-b11714-bin-ubuntu-vulkan-x64.tar.gz（发行版无 NVIDIA 驱动时的默认）
-                Some("a41bc4a20dc7935492a7a1216aa10c39ff7919349864873a46c74022bcd28a26")
+                // llama-b12858-bin-ubuntu-vulkan-x64.tar.gz（发行版无 NVIDIA 驱动时的默认）
+                Some("b7ff62e5e1a005d7cd1fdd6dd3046d1f17a7dad7df65b6bb70b0a5b256cf0539")
             }
         }
     }
@@ -52,17 +52,17 @@ fn expected_sha256(backend: &str) -> Option<&'static str> {
     #[cfg(target_os = "macos")]
     {
         // 上游对 macOS 按架构分两个包，SHA-256 各不相同：
-        //   llama-b11714-bin-macos-arm64.tar.gz（Apple Silicon，Metal）
-        //   llama-b11714-bin-macos-x64.tar.gz（Intel 芯片，CPU/Accelerate）
+        //   llama-b12858-bin-macos-arm64.tar.gz（Apple Silicon，Metal）
+        //   llama-b12858-bin-macos-x64.tar.gz（Intel 芯片，CPU/Accelerate）
         //
         // 早先这里不分架构、一律下 arm64，导致 Intel Mac 上下载"成功"
         // 却跑不起来（arm64 二进制无法在 x86_64 上执行），界面只能报
         // 「已装好但无法运行」。现在按 `target_arch` 取对应包。
         let _ = backend;
         if cfg!(target_arch = "x86_64") {
-            Some("f9c54c14c09e0530ff460029f463bc42ded15639f11752067a44a99db66a212d")
+            Some("06adcb26fd8addd4de9f1e107019edd00b1f75c3801a0ed4fc5418e1aa81e88e")
         } else {
-            Some("063f58b7d8458d89eacb2f28a10a6d6e0efa2a81866690b0f6f8ebac6e3846bb")
+            Some("dcbce69c616b9638b6bd0b2eb256567cce633d926497f96a790d6505e515f99c")
         }
     }
 
@@ -833,7 +833,7 @@ fn parse_engine_dir_name(name: &str) -> (&str, &str) {
     } else {
         "unknown"
     };
-    // 版本段形如 `b11714`：b + 全数字
+    // 版本段形如 `b12858`：b + 全数字
     let version = name
         .split('-')
         .find(|s| s.starts_with('b') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit()))
@@ -871,7 +871,7 @@ pub fn adopt_existing_engine(app: &AppHandle) -> Option<RuntimeStatus> {
     let root = paths::runtime_root(app).ok()?;
     let entries = std::fs::read_dir(&root).ok()?;
 
-    // 优先挑带版本号与后端的目录名（`llama-b11714-vulkan`），
+    // 优先挑带版本号与后端的目录名（`llama-b12858-vulkan`），
     // 这样文档里的版本记录不会丢。排序保证同一台机器上结果稳定。
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
@@ -924,7 +924,7 @@ pub fn adopt_existing_engine(app: &AppHandle) -> Option<RuntimeStatus> {
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredRuntime {
     pub path: String,
-    /// 目录名（`llama-b11714-bin-win-cuda-13.4-x64` 这种），便于用户辨认
+    /// 目录名（`llama-b12858-bin-win-cuda-13.4-x64` 这种），便于用户辨认
     pub label: String,
     /// 推断的后端：cuda / vulkan / cpu / unknown
     pub backend: String,
@@ -1317,10 +1317,10 @@ mod tests {
             (PINNED_VERSION, "vulkan")
         );
         assert_eq!(
-            parse_engine_dir_name("llama-b11714-cuda"),
-            ("b11714", "cuda")
+            parse_engine_dir_name("llama-b12858-cuda"),
+            ("b12858", "cuda")
         );
-        assert_eq!(parse_engine_dir_name("llama-b11714-cpu"), ("b11714", "cpu"));
+        assert_eq!(parse_engine_dir_name("llama-b12858-cpu"), ("b12858", "cpu"));
 
         // 认不出来时不能崩、也不能瞎猜：返回 unknown，但仍允许认回
         assert_eq!(
