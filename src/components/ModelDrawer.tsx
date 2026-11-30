@@ -18,6 +18,7 @@ import {
   probeRam,
   probeTotalVram,
   probeVram,
+  resolveServerPath,
   restartService,
   setGlossary,
   setGpuLayers,
@@ -40,6 +41,7 @@ import {
 import { useTauriEvent } from "../lib/useTauriEvent";
 import { formatEta, formatSpeed, useSpeed } from "../lib/useSpeed";
 import { DownloadSourceSettings } from "./DownloadSourceSettings";
+import { EngineDropOverlay, EngineSelectMenu, useEngineDrop } from "./EngineSelect";
 import { HardwareStatus } from "./HardwareStatus";
 import { PresetModels } from "./PresetModels";
 import { Select } from "./Select";
@@ -212,6 +214,7 @@ export function ModelDrawer({
   const [probeMsg, setProbeMsg] = useState<RuntimeProbe | null>(null);
   /** 扫描到的可切换引擎。 */
   const [discovered, setDiscovered] = useState<DiscoveredRuntime[]>([]);
+
   /**
    * 引擎下载进度。
    *
@@ -440,7 +443,7 @@ export function ModelDrawer({
     return () => window.clearTimeout(timer);
   }, [open]);
 
-  // 按 Esc 关闭
+  // 按 Esc 关闭（下拉打开时由 `EngineSelectMenu` 在捕获阶段先截住）
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -449,6 +452,17 @@ export function ModelDrawer({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
+
+  /*
+   * 原生拖放：把 llama-server 可执行文件、或整个引擎目录拖进来。
+   * 只在"抽屉打开且停在引擎页"时接管，避免在别的页误收拖放。
+   */
+  const engineDropOver = useEngineDrop(
+    open && tab === "engine" && busy === "",
+    (path) => {
+      void handleEngineDrop(path);
+    },
+  );
 
   if (!open && !closing) return null;
 
@@ -500,6 +514,39 @@ export function ModelDrawer({
       });
       if (typeof picked !== "string") return;
       await useEngine(picked);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  /**
+   * 选一个安装目录，由后端自动定位里面的 llama-server。
+   *
+   * 用户手里的包通常解压后是 `llama-bXXXX-bin-xxx/llama-server.exe`，
+   * 让他精确点进两级目录很容易点错——选目录就够。
+   */
+  const pickEngineDir = async () => {
+    setError("");
+    setProbeMsg(null);
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        directory: true,
+        title: "选择 llama.cpp 安装目录（会自动在里面找 llama-server）",
+      });
+      if (typeof picked !== "string") return;
+      await useEngine(await resolveServerPath(picked));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  /** 拖进来的可能是可执行文件，也可能是解压出来的目录：统一交给后端解析。 */
+  const handleEngineDrop = async (path: string) => {
+    setError("");
+    setProbeMsg(null);
+    try {
+      await useEngine(await resolveServerPath(path));
     } catch (e) {
       setError(String(e));
     }
@@ -847,6 +894,8 @@ export function ModelDrawer({
         }}
         onClick={onClose}
       />
+      {/* 拖放提示层：盖在窗口最上层，松手前不给任何误操作的机会 */}
+      <EngineDropOverlay show={engineDropOver} />
       <aside
         className="drawer fixed bottom-2 right-2 top-2 z-50 flex w-[380px] flex-col overflow-hidden rounded-[16px]"
         style={{
@@ -1216,23 +1265,31 @@ export function ModelDrawer({
                 ) : (
                   <span aria-hidden style={{ display: "inline-block", height: 28, width: 72 }} />
                 )}
-                <button
+                {/*
+                  一个入口收三种选法：选文件 / 选目录（自动定位）/ 扫描本机。
+
+                  早先是两个并列按钮（「指定已有文件」「扫描本机」），
+                  用户还得自己知道"该选哪个"；而最常见的诉求其实是
+                  "我这里有个解压好的 llama.cpp 目录"。收进一个下拉后，
+                  按"我知道精确文件 / 我只有目录 / 我懒得找"三档排列。
+                */}
+                <EngineSelectMenu
+                  disabled={busy !== ""}
+                  onFile={() => void pickEngineFile()}
+                  onDir={() => void pickEngineDir()}
+                  onScan={() => void scanEngines()}
+                  scanLabel={busy === "engine" ? "扫描中…" : "扫描本机"}
                   className={btnClass}
                   style={btnStyle}
-                  onClick={pickEngineFile}
-                  disabled={busy === "engine"}
-                >
-                  指定已有文件…
-                </button>
-                <button
-                  className={btnClass}
-                  style={btnStyle}
-                  onClick={scanEngines}
-                  disabled={busy === "engine"}
-                >
-                  {busy === "engine" ? "扫描中…" : "扫描本机"}
-                </button>
+                />
               </div>
+
+              <p
+                className="m-0 mt-1.5 text-[11px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                也可以把 llama-server 或整个引擎目录拖进窗口
+              </p>
 
               {/* 下载进度：不显示的话用户只能看着按钮变灰干等 */}
               {dlProgress && (

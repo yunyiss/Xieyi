@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
@@ -1045,6 +1046,78 @@ pub fn discover_runtimes(app: AppHandle) -> Vec<DiscoveredRuntime> {
     found
 }
 
+/// 在目录里找 `llama-server` 可执行文件（最多往下看 3 层）。
+///
+/// ## 为什么需要"选目录"这条路
+///
+/// 用户手里的 llama.cpp 通常是解压出来的包，真正的可执行文件在
+/// `llama-b12858-bin-win-vulkan-x64/` 这一层。让他一路点进目录里精确
+/// 选中 `llama-server.exe` 很容易点错——选到 DLL、或选到上一层目录。
+/// 让他选安装目录，我们自己往下找。
+///
+/// 先看根目录（平铺解压的情况），再按目录名排序做广度优先：
+/// 同一台机器上多次选择结果稳定，且浅层优先。
+fn find_server_in_dir(root: &Path) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+
+    // 只看前 3 层：上游包最多一层 `llama-bXXXX-bin-xxx/`，
+    // 个别整合包会再套一两个目录。再深就接近全盘扫描了，没必要。
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::from([(root.to_path_buf(), 0)]);
+    while let Some((dir, depth)) = queue.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                subdirs.push(path);
+            } else if path.file_name().and_then(|n| n.to_str()) == Some(exe_name) {
+                return Some(path);
+            }
+        }
+
+        if depth + 1 > 3 {
+            continue;
+        }
+        subdirs.sort();
+        for sub in subdirs {
+            queue.push_back((sub, depth + 1));
+        }
+    }
+
+    None
+}
+
+/// 把"文件或目录"统一解析成 llama-server 路径。
+///
+/// 拖拽和「选择安装目录」都走这里：给文件就原样返回（能不能跑由
+/// `set_manual_runtime` 的 `--version` 自检决定），给目录就往下找。
+#[tauri::command]
+pub fn resolve_server_path(path: String) -> Result<String, String> {
+    let p = PathBuf::from(&path);
+    if !p.exists() {
+        return Err(format!("路径不存在：{}", p.display()));
+    }
+    if p.is_file() {
+        return Ok(p.to_string_lossy().to_string());
+    }
+
+    find_server_in_dir(&p)
+        .map(|found| found.to_string_lossy().to_string())
+        .ok_or_else(|| {
+            format!(
+                "在 {} 下没有找到 llama-server（已查找前 3 层目录）",
+                p.display()
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1247,6 +1320,54 @@ mod tests {
     ///
     /// 变异验证：把 Linux 分支的 `-xzf` 改成 `-cf`（只打包不解压），本测试
     /// 失败；把 `ZipArchive::extract` 换成不做事，Windows 分支同样失败。
+    /// 「选安装目录」必须能找到嵌套一层的 llama-server，
+    /// 同时不能把更深处的无关文件误当成引擎。
+    #[test]
+    fn finds_server_in_install_dir() {
+        let base = std::env::temp_dir().join("xieyi-locate-test");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let exe_name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+
+        // 上游包的结构：安装目录 / llama-bXXXX-bin-xxx / llama-server
+        let nested = base.join("llama-b12858-bin-win-vulkan-x64");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join(exe_name), b"fake-engine").unwrap();
+        assert_eq!(
+            find_server_in_dir(&base),
+            Some(nested.join(exe_name)),
+            "应当找到嵌套一层的可执行文件"
+        );
+
+        // 平铺解压：根目录下的优先
+        let flat = base.join(exe_name);
+        std::fs::write(&flat, b"fake-engine").unwrap();
+        assert_eq!(find_server_in_dir(&base), Some(flat));
+
+        // 第 4 层以下不扫，避免变成全盘搜索
+        let deep_root = base.join("deep");
+        let too_deep = deep_root.join("a").join("b").join("c").join("d");
+        std::fs::create_dir_all(&too_deep).unwrap();
+        std::fs::write(too_deep.join(exe_name), b"fake-engine").unwrap();
+        assert_eq!(
+            find_server_in_dir(&deep_root),
+            None,
+            "只往下看 3 层，更深的目录不猜"
+        );
+
+        // 空目录不该瞎猜
+        let empty = base.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(find_server_in_dir(&empty), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn extract_archive_actually_writes_files() {
         let base = std::env::temp_dir().join("xieyi-extract-test");

@@ -9,6 +9,7 @@ import {
   installRuntime,
   listRouterModels,
   onRuntimeProgress,
+  resolveServerPath,
   restartService,
   setManualRuntime,
   setModelsDir,
@@ -18,6 +19,7 @@ import {
   type RuntimeStatus,
 } from "../lib/ipc";
 import { useTauriEvent } from "../lib/useTauriEvent";
+import { EngineDropOverlay, EngineSelectMenu, useEngineDrop } from "./EngineSelect";
 import { formatEta, formatSpeed, useSpeed } from "../lib/useSpeed";
 import { computeReadiness } from "../lib/readiness";
 import { formatBytes, PresetModels } from "./PresetModels";
@@ -363,6 +365,44 @@ export function Onboarding({ onDone, onChanged }: Props) {
     }
   };
 
+  /**
+   * 选一个安装目录，由后端自动定位里面的 llama-server。
+   *
+   * 新用户手里多半是一个刚解压的 llama.cpp 包，真正的可执行文件在
+   * `llama-bXXXX-bin-xxx/` 里。要求他精确点进两级目录很容易点错。
+   */
+  const pickEngineDir = async () => {
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        directory: true,
+        title: "选择 llama.cpp 安装目录（会自动在里面找 llama-server）",
+      });
+      if (typeof picked !== "string") return;
+      await adoptEngine(await resolveServerPath(picked));
+    } catch (e) {
+      showNotice("error", String(e));
+    }
+  };
+
+  /** 拖进来的可能是可执行文件，也可能是解压出来的目录：统一交给后端解析。 */
+  const dropEngine = async (path: string) => {
+    try {
+      await adoptEngine(await resolveServerPath(path));
+    } catch (e) {
+      showNotice("error", String(e));
+    }
+  };
+
+  /** 菜单里的「重新扫描」：不受"首次自动扫描只跑一次"的限制。 */
+  const rescan = async () => {
+    try {
+      setDiscovered(await discoverRuntimes());
+    } catch {
+      // 扫描失败不拦人，手动入口还在
+    }
+  };
+
   const download = async () => {
     downloadSettled.current = false;
     setBusy("download");
@@ -546,11 +586,18 @@ export function Onboarding({ onDone, onChanged }: Props) {
   /** 可以进主界面（引擎就绪即可，模型可以稍后再配） */
   const allReady = readiness.canEnter;
 
+  // 引导层一出现就接管拖放：整个页面都是引擎区的有效目标。
+  // 正在下载/校验时先不接：两件事同时改引擎状态只会互相打架。
+  const engineDropOver = useEngineDrop(busy === "", (path) => {
+    void dropEngine(path);
+  });
+
   return (
     <div
       className="fixed inset-0 z-50 overflow-y-auto"
       style={{ background: "var(--canvas)" }}
     >
+      <EngineDropOverlay show={engineDropOver} />
       {/*
         居中用 mx-auto 而不是 flex justify-center：
         flex 居中在内容高于视口时会顶掉上边距、且横向滚动条出现时
@@ -750,14 +797,6 @@ export function Onboarding({ onDone, onChanged }: Props) {
               )}
 
               <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  className="btn h-8 rounded-lg border px-3 text-[12px]"
-                  style={btnStyle}
-                  onClick={pickEngine}
-                  disabled={busy !== ""}
-                >
-                  指定其他引擎…
-                </button>
                 {/*
                   装好之后就不再显示「下载推理引擎…」。
 
@@ -770,11 +809,23 @@ export function Onboarding({ onDone, onChanged }: Props) {
 
                   后端 `install_runtime` 里也加了同样的闸门（查安装目录），
                   两层都拦：前端不给台阶，后端不给绕过。
+
+                  **主次与顺序都和设置抽屉对齐**：未就绪时下载是深色主按钮
+                  （绝大多数新用户没有现成引擎），就绪后降级为白底次按钮；
+                  下载在前、「选择引擎」在后。同一种操作，两个入口长一样。
                 */}
                 {!hasDownloadedEngine && (
                   <button
                     className="btn h-8 rounded-lg border px-3 text-[12px]"
-                    style={btnStyle}
+                    style={
+                      engineReady
+                        ? btnStyle
+                        : {
+                            background: "var(--accent-btn)",
+                            color: "var(--accent-btn-text)",
+                            border: "none",
+                          }
+                    }
                     onClick={download}
                     disabled={busy !== ""}
                     title="从 GitHub 下载 llama.cpp 推理引擎（约 12–31 MB，视平台）"
@@ -782,6 +833,15 @@ export function Onboarding({ onDone, onChanged }: Props) {
                     下载推理引擎…
                   </button>
                 )}
+                <EngineSelectMenu
+                  disabled={busy !== ""}
+                  onFile={() => void pickEngine()}
+                  onDir={() => void pickEngineDir()}
+                  onScan={() => void rescan()}
+                  scanLabel="重新扫描本机"
+                  className="btn h-8 rounded-lg border px-3 text-[12px]"
+                  style={btnStyle}
+                />
               </div>
 
               {/* 说清「下载」到底下的是什么，第一次用的人不会一头雾水 */}
@@ -791,7 +851,8 @@ export function Onboarding({ onDone, onChanged }: Props) {
               >
                 下载的是 llama.cpp 官方预编译引擎：Windows/Linux 为 Vulkan 版
                 （约 31 MB），macOS 为 Metal/CPU 版（约 12 MB）。
-                如果本机已有 llama-server，直接用上面的候选即可。
+                如果本机已有 llama-server，用上面的候选即可；也可以点「选择引擎」
+                指定可执行文件或安装目录，或直接把它拖进窗口。
               </p>
 
               {/* 当前生效的引擎路径：让用户确认选中的到底是哪个 */}

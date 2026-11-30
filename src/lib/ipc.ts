@@ -341,6 +341,14 @@ export const setManualRuntime = (serverPath: string) =>
  * 没有这个入口，取消几次之后那些半截包会永远占着磁盘且无从察觉。
  */
 export const deleteRuntimePartial = () => invoke<number>("delete_runtime_partial");
+/**
+ * 把「文件或目录」解析成 llama-server 路径。
+ *
+ * 拖拽和「选择安装目录」共用：给文件原样返回，给目录就在里面往下找
+ * （最多 3 层）。找不到时后端会说明查过哪里。
+ */
+export const resolveServerPath = (path: string) =>
+  invoke<string>("resolve_server_path", { path });
 /** 扫一遍磁盘，找现成可切换的 llama-server。 */
 export const discoverRuntimes = () =>
   invoke<DiscoveredRuntime[]>("discover_runtimes");

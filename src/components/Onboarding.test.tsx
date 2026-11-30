@@ -1,10 +1,28 @@
 import { StrictMode } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import * as ipc from "../lib/ipc";
 import { Onboarding } from "./Onboarding";
+
+/** 原生拖放回调：测试里手动推 drop 事件。 */
+const dragDrop = vi.hoisted(() => ({
+  cb: null as ((e: { payload: { type: string; paths: string[] } }) => void) | null,
+}));
+
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({
+    onDragDropEvent: async (
+      cb: (e: { payload: { type: string; paths: string[] } }) => void,
+    ) => {
+      dragDrop.cb = cb;
+      return () => {
+        dragDrop.cb = null;
+      };
+    },
+  }),
+}));
 
 /**
  * 首启引导层测试。
@@ -75,6 +93,7 @@ vi.mock("../lib/ipc", async (importOriginal) => {
       modelsDir: "D:/models",
     })),
     discoverRuntimes: vi.fn(async () => []),
+    resolveServerPath: vi.fn(async (path: string) => path),
     listRouterModels: vi.fn(async () => []),
     installRuntime: vi.fn(async () => ({
       installed: true,
@@ -347,6 +366,54 @@ describe("Onboarding", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  /**
+   * 引导层与设置抽屉共用同一套「选择引擎」：选目录后由后端定位，
+   * 不该要求新用户精确点进两级目录里找 llama-server.exe。
+   */
+  it("「选择引擎」支持选安装目录并自动定位", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.resolveServerPath).mockResolvedValueOnce(
+      "D:/NewModelDir/llama-b12858-bin-win-vulkan-x64/llama-server.exe",
+    );
+
+    renderOnboarding();
+
+    await user.click(await screen.findByRole("button", { name: "选择引擎" }));
+    await user.click(screen.getByText("选择安装目录（自动定位）"));
+
+    await waitFor(() =>
+      expect(ipc.resolveServerPath).toHaveBeenCalledWith("D:/NewModelDir"),
+    );
+    await waitFor(() =>
+      expect(ipc.setManualRuntime).toHaveBeenCalledWith(
+        "D:/NewModelDir/llama-b12858-bin-win-vulkan-x64/llama-server.exe",
+      ),
+    );
+  });
+
+  /** 引导层同样接受拖拽：拖入目录或可执行文件都能直接采用。 */
+  it("把引擎目录拖进引导层即可使用", async () => {
+    vi.mocked(ipc.resolveServerPath).mockResolvedValueOnce(
+      "D:/llama/llama-server.exe",
+    );
+
+    renderOnboarding();
+    await waitFor(() => expect(dragDrop.cb).not.toBeNull());
+
+    await act(async () => {
+      dragDrop.cb?.({ payload: { type: "drop", paths: ["D:/llama"] } });
+    });
+
+    await waitFor(() =>
+      expect(ipc.resolveServerPath).toHaveBeenCalledWith("D:/llama"),
+    );
+    await waitFor(() =>
+      expect(ipc.setManualRuntime).toHaveBeenCalledWith(
+        "D:/llama/llama-server.exe",
+      ),
+    );
+  });
+
   it("没有候选引擎时提供下载入口", async () => {
     renderOnboarding();
     await waitFor(() => {
@@ -390,8 +457,8 @@ describe("Onboarding", () => {
     // 等引擎卡片渲染出来
     await screen.findByText(/b11714/);
     expect(screen.queryByText(/下载推理引擎/)).toBeNull();
-    // 但「指定其他引擎…」要保留——用户可能想换成自己的那份
-    expect(screen.getByText(/指定其他引擎/)).toBeInTheDocument();
+    // 但「选择引擎」入口要保留——用户可能想换成自己的那份
+    expect(screen.getByRole("button", { name: "选择引擎" })).toBeInTheDocument();
   });
 
   /**

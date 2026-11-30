@@ -1,8 +1,27 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../lib/ipc";
 import { ModelDrawer } from "./ModelDrawer";
+
+/** 原生拖放回调：测试里手动推 drop 事件，模拟把文件/目录拖进窗口。 */
+const dragDrop = vi.hoisted(() => ({
+  cb: null as ((e: { payload: { type: string; paths: string[] } }) => void) | null,
+}));
+
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({
+    onDragDropEvent: async (
+      cb: (e: { payload: { type: string; paths: string[] } }) => void,
+    ) => {
+      dragDrop.cb = cb;
+      return () => {
+        dragDrop.cb = null;
+      };
+    },
+  }),
+}));
 
 /**
  * 设置抽屉组件测试。
@@ -73,6 +92,7 @@ vi.mock("../lib/ipc", async (importOriginal) => {
     })),
     setModelChatCapable: vi.fn(async () => {}),
     setManualRuntime: vi.fn(async () => ({})),
+    resolveServerPath: vi.fn(async (path: string) => path),
     discoverRuntimes: vi.fn(async () => []),
     probeVram: vi.fn(async () => null),
     // 「通用」页的硬件状态：不依赖真实硬件，给固定值
@@ -375,6 +395,58 @@ describe("ModelDrawer · 设置读写", () => {
     // **必须带 force=true**，否则后端那道「已装过就别再下」的闸门会
     // 直接拒绝，这个按钮就变成永远失败的摆设。
     expect(ipc.installRuntime).toHaveBeenCalledWith("vulkan", true);
+  });
+
+  /**
+   * 「选择安装目录」不该要求用户精确点到 llama-server.exe：
+   * 选目录后由后端往下找，找到的路径再交给已有的自检流程。
+   */
+  it("「选择安装目录」交给后端自动定位 llama-server", async () => {
+    vi.mocked(openDialog).mockResolvedValueOnce("D:/llama");
+    vi.mocked(ipc.resolveServerPath).mockResolvedValueOnce(
+      "D:/llama/llama-b12858-bin-win-vulkan-x64/llama-server.exe",
+    );
+
+    renderDrawer();
+    await openEngineTab();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "选择引擎" }),
+    );
+    await userEvent.click(screen.getByText("选择安装目录（自动定位）"));
+
+    await waitFor(() =>
+      expect(ipc.resolveServerPath).toHaveBeenCalledWith("D:/llama"),
+    );
+    await waitFor(() =>
+      expect(ipc.setManualRuntime).toHaveBeenCalledWith(
+        "D:/llama/llama-b12858-bin-win-vulkan-x64/llama-server.exe",
+      ),
+    );
+  });
+
+  /** 拖拽与「选目录」走同一条解析链路：文件原样、目录自动定位。 */
+  it("把引擎目录拖进窗口即可切换", async () => {
+    vi.mocked(ipc.resolveServerPath).mockResolvedValueOnce(
+      "D:/llama/llama-server.exe",
+    );
+
+    renderDrawer();
+    await openEngineTab();
+    await waitFor(() => expect(dragDrop.cb).not.toBeNull());
+
+    await act(async () => {
+      dragDrop.cb?.({ payload: { type: "drop", paths: ["D:/llama"] } });
+    });
+
+    await waitFor(() =>
+      expect(ipc.resolveServerPath).toHaveBeenCalledWith("D:/llama"),
+    );
+    await waitFor(() =>
+      expect(ipc.setManualRuntime).toHaveBeenCalledWith(
+        "D:/llama/llama-server.exe",
+      ),
+    );
   });
 
   /**

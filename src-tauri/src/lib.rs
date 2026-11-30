@@ -576,6 +576,7 @@ pub fn run() {
             runtime::runtime_status,
             runtime::install_runtime,
             runtime::set_manual_runtime,
+            runtime::resolve_server_path,
             runtime::discover_runtimes,
             runtime::delete_runtime_partial,
             service::service_status,
