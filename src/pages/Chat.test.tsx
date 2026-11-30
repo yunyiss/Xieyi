@@ -1,9 +1,9 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../lib/ipc";
-import type { TokenPayload } from "../lib/ipc";
+import type { Session, TokenPayload, UsagePayload } from "../lib/ipc";
 import { Chat } from "./Chat";
 
 /** 流式事件回调：测试里手动触发，模拟后端逐字返回。 */
@@ -12,6 +12,8 @@ const streams = vi.hoisted(() => ({
   reasoning: null as ((p: { requestId: string; token: string }) => void) | null,
   /** 当前仍然挂着的思维链订阅者。泄漏时这里会有多个 */
   reasoningListeners: [] as ((p: { requestId: string; token: string }) => void)[],
+  /** 用量事件回调：测试里手动推，用来验证上下文圆环 */
+  usage: null as ((p: UsagePayload) => void) | null,
 }));
 
 /**
@@ -64,7 +66,10 @@ vi.mock("../lib/ipc", async (importOriginal) => {
         );
       };
     }),
-    onUsage: vi.fn(async () => () => {}),
+    onUsage: vi.fn(async (cb: (p: UsagePayload) => void) => {
+      streams.usage = cb;
+      return () => {};
+    }),
     onModelState: vi.fn(async () => () => {}),
     compactHistory: vi.fn(async () => "压缩后的要点"),
   };
@@ -106,8 +111,11 @@ beforeEach(() => {
   // 模型列表是模块级 mock，被某个用例改过之后会影响后续用例，
   // 所以每条用例开跑前都恢复默认。
   useDefaultModels();
+  // listSessions 的实现也会被个别用例改（历史会话），开跑前恢复默认
+  vi.mocked(ipc.listSessions).mockResolvedValue([]);
   streams.token = null;
   streams.reasoning = null;
+  streams.usage = null;
 });
 
 /** 渲染对话页并等到模型列表加载完成（发送按钮可用）。 */
@@ -410,6 +418,249 @@ describe("Chat", () => {
     expect(
       screen.queryByText("生成中断，回复可能不完整"),
     ).not.toBeInTheDocument();
+  });
+
+  /**
+   * 切换会话后，上一个会话迟到的回复绝不能覆盖当前会话。
+   *
+   * 这就是用户报的"聊完切到下一个窗口，还是上一个的上下文"：
+   * 请求是在 `await` 之后才回来的，期间切了会话，回调里仍拿着旧会话的
+   * `finalMessages`，一次 `setMessages` 就把新会话的内容盖掉了。
+   */
+  it("切换会话后，上一会话迟到的回复不会覆盖当前会话", async () => {
+    vi.mocked(ipc.listSessions).mockResolvedValue([
+      {
+        id: "saved",
+        title: "旧对话",
+        model: "demo.gguf",
+        updatedAt: 1,
+        messages: [
+          { id: "u1", role: "user", content: "旧问题" },
+          { id: "a1", role: "assistant", content: "旧回答" },
+        ],
+      },
+    ]);
+
+    let finish: (text: string) => void = () => {};
+    chatMock.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    );
+
+    await renderReady();
+    await sendText("新问题");
+    await waitFor(() => expect(chatMock).toHaveBeenCalled());
+
+    // 生成过程中切到历史会话：选择器不该被 busy 锁住
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("旧对话"));
+
+    expect(await screen.findByText("旧回答")).toBeInTheDocument();
+    expect(screen.queryByText("新问题")).not.toBeInTheDocument();
+
+    // 上一会话的回复现在才回来
+    await act(async () => {
+      finish("迟到的回答");
+    });
+
+    // 当前会话原样不动
+    expect(screen.getByText("旧回答")).toBeInTheDocument();
+    expect(screen.queryByText("迟到的回答")).not.toBeInTheDocument();
+    expect(screen.queryByText("新问题")).not.toBeInTheDocument();
+
+    // 但回复安静地存回了它自己的会话，没有丢
+    await waitFor(() =>
+      expect(
+        saveMock.mock.calls.some(
+          ([s]) =>
+            s.id !== "saved" &&
+            s.messages.some((m) => m.content === "迟到的回答"),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  /**
+   * 切到历史会话时，上下文圆环不能一律归零。
+   *
+   * 这些会话没有本机的请求用量，但至少应按消息估算：这里是 2048 字
+   * ≈ 1024 token，模型 ctx 4096 → 25%。用户要能看出离上限还有多远，
+   * 否则"什么时候上下文爆了都不知道"。
+   */
+  it("切到历史会话时按消息估算上下文占用", async () => {
+    vi.mocked(ipc.listSessions).mockResolvedValue([
+      {
+        id: "long",
+        title: "长对话",
+        model: "demo.gguf",
+        updatedAt: 1,
+        messages: [{ id: "u1", role: "user", content: "字".repeat(2048) }],
+      },
+    ]);
+
+    await renderReady();
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("长对话"));
+
+    const meter = screen.getByLabelText("上下文用量");
+    expect(within(meter).getByText("25")).toBeInTheDocument();
+    expect(meter.getAttribute("title")).toContain("估算");
+  });
+
+  /**
+   * 切走再切回来，必须恢复这个会话自己的用量。
+   *
+   * 用量是"会话的状态"，不是全局状态：切一次就清零的话，
+   * 用户没法判断当前对话还能聊多久。
+   */
+  it("切回原会话时恢复该会话的上下文用量", async () => {
+    let listed: Session[] = [
+      {
+        id: "other",
+        title: "另一条",
+        model: "demo.gguf",
+        updatedAt: 2,
+        messages: [{ id: "x", role: "user", content: "你好" }],
+      },
+    ];
+    vi.mocked(ipc.listSessions).mockImplementation(async () => listed);
+    // 让"保存"能反映到列表里，否则刚聊的那个会话不会出现在选择器中
+    saveMock.mockImplementation(async (s) => {
+      listed = [s, ...listed.filter((x) => x.id !== s.id)];
+    });
+
+    chatMock.mockImplementation(async () => {
+      await act(async () => {
+        streams.usage?.({
+          requestId: "req-1",
+          promptTokens: 1024,
+          completionTokens: 102,
+          cachedTokens: 0,
+          ctxSize: 4096,
+          elapsedMs: 1000,
+        });
+      });
+      return "回答";
+    });
+
+    await renderReady();
+    await sendText("问题");
+    await screen.findByText("回答");
+
+    const meter = () => screen.getByLabelText("上下文用量");
+    // (1024 + 102) / 4096 ≈ 27%
+    expect(within(meter()).getByText("27")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("另一条"));
+    // 另一条没有真实用量，按"你好"估算 ≈ 0%
+    expect(within(meter()).getByText("0")).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("问题"));
+    // 切回来，真实用量恢复
+    expect(within(meter()).getByText("27")).toBeInTheDocument();
+  });
+
+  /**
+   * 用量跟着会话落盘：重启应用、切回历史会话，看到的仍是真实值，
+   * 而不是退化成按字数估的粗值。
+   */
+  it("历史会话落盘的用量切回来仍是真实值", async () => {
+    vi.mocked(ipc.listSessions).mockResolvedValue([
+      {
+        id: "saved",
+        title: "旧对话",
+        model: "demo.gguf",
+        updatedAt: 1,
+        messages: [{ id: "u1", role: "user", content: "旧问题" }],
+        usage: {
+          promptTokens: 1024,
+          completionTokens: 102,
+          cachedTokens: 0,
+          ctxSize: 4096,
+          elapsedMs: 1000,
+          totalsPrompt: 2048,
+          totalsGenerated: 204,
+        },
+      },
+    ]);
+
+    await renderReady();
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("旧对话"));
+
+    const meter = screen.getByLabelText("上下文用量");
+    // (1024 + 102) / 4096 ≈ 27%
+    expect(within(meter).getByText("27")).toBeInTheDocument();
+    expect(meter.getAttribute("title")).not.toContain("估算");
+  });
+
+  /**
+   * 被输出上限截断时，内容照留，但必须明确标出来——
+   * 用户分不清"模型答完了"和"被切断了"，否则会拿着半截译文继续用。
+   */
+  it("被输出上限截断时明确提示，不冒充完整回复", async () => {
+    chatMock.mockImplementation(async () => {
+      await act(async () => {
+        streams.token?.({ requestId: "req-1", token: "半截答案" });
+        streams.usage?.({
+          requestId: "req-1",
+          promptTokens: 2000,
+          completionTokens: 2048,
+          cachedTokens: 0,
+          ctxSize: 4096,
+          elapsedMs: 1000,
+          finishReason: "length",
+        });
+      });
+      return "半截答案";
+    });
+
+    await renderReady();
+    await sendText("长问题");
+
+    expect(await screen.findByText("半截答案")).toBeInTheDocument();
+    expect(screen.getByText(/达到输出上限/)).toBeInTheDocument();
+    // 落盘状态也是 truncated，重开应用后提示还在
+    await waitFor(() =>
+      expect(
+        saveMock.mock.calls.some(([s]) =>
+          s.messages.some((m) => m.status === "truncated"),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  /** 输入草稿按会话各自保留：切走再回来能接着写，也不会串到别的会话。 */
+  it("输入草稿按会话各自保留", async () => {
+    vi.mocked(ipc.listSessions).mockResolvedValue([
+      { id: "a", title: "会话A", model: "demo.gguf", updatedAt: 2, messages: [] },
+      { id: "b", title: "会话B", model: "demo.gguf", updatedAt: 1, messages: [] },
+    ]);
+
+    await renderReady();
+    const user = userEvent.setup();
+    const box = () => screen.getByPlaceholderText("输入消息…");
+
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("会话A"));
+    await user.type(box(), "草稿A");
+
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("会话B"));
+    expect(box()).toHaveValue("");
+    await user.type(box(), "草稿B");
+
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("会话A"));
+    expect(box()).toHaveValue("草稿A");
   });
 
   it("主动停止不弹错误，半截回复标记为 stopped", async () => {

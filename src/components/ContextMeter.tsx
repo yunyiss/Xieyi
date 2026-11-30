@@ -20,13 +20,20 @@ interface Props {
   ctxSize: number;
   /** 本次会话累计（前端累加） */
   totals: { prompt: number; generated: number };
+  /**
+   * 没有真实用量时（刚切到历史会话、刚启动应用），按当前消息估算的占用。
+   *
+   * 没有它的话，切换一次会话圆环就归零，用户完全看不出这个会话
+   * 离上下文上限还有多远——"什么时候上下文爆了都不知道"。
+   */
+  estimated?: number;
 }
 
 /**
  * 上下文占用：一个圆环按钮，环本身就是进度条。
  * 点开是浮层明细，排版照 llama.cpp Web UI 的 Token usage details。
  */
-export function ContextMeter({ usage, ctxSize, totals }: Props) {
+export function ContextMeter({ usage, ctxSize, totals, estimated = 0 }: Props) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -40,7 +47,7 @@ export function ContextMeter({ usage, ctxSize, totals }: Props) {
   }, [open]);
 
   const ctx = usage?.ctxSize || ctxSize || 0;
-  const used = usage ? usage.promptTokens + usage.completionTokens : 0;
+  const used = usage ? usage.promptTokens + usage.completionTokens : estimated;
   const pct = ctx > 0 ? Math.min(100, (used / ctx) * 100) : 0;
   const remaining = Math.max(0, ctx - used);
   const speed =
@@ -58,7 +65,9 @@ export function ContextMeter({ usage, ctxSize, totals }: Props) {
         onClick={() => setOpen((v) => !v)}
         title={
           ctx > 0
-            ? `上下文已用 ${pct.toFixed(0)}%（${fmt(used)} / ${fmt(ctx)}）`
+            ? `上下文已用 ${pct.toFixed(0)}%（${fmt(used)} / ${fmt(ctx)}）${
+                usage ? "" : "· 估算"
+              }`
             : "上下文用量"
         }
         aria-label="上下文用量"
@@ -140,7 +149,9 @@ export function ContextMeter({ usage, ctxSize, totals }: Props) {
               className="m-0 mt-3 border-t pt-3 text-[12px]"
               style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
             >
-              还没有发起过请求，用量数据会在第一次回复后出现。
+              {used > 0
+                ? "按当前对话内容估算的占用（这个会话还没在本机发过请求）。发一条消息后会换成真实用量。"
+                : "还没有发起过请求，用量数据会在第一次回复后出现。"}
             </p>
           ) : (
             <div

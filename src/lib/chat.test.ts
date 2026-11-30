@@ -203,10 +203,16 @@ describe("上下文压缩", () => {
     expect(historyTokens(messages)).toBe(200);
   });
 
-  it("超过 ctx 的 60% 才触发压缩", () => {
+  /**
+   * 触发比例必须与后端 `HISTORY_BUDGET_RATIO`（0.45）一致。
+   *
+   * 早先前端按 0.6 触发、后端只给 0.45 预算，中间那一段会被后端静默
+   * 丢掉轮次，用户看不出上下文已经被裁过。
+   */
+  it("超过 ctx 的 45% 才触发压缩（与后端预算对齐）", () => {
     const messages = conversation(10, 200); // 4000 字符 ≈ 2000 token
-    expect(shouldCompact(messages, 8192)).toBe(false); // 阈 4915
-    expect(shouldCompact(messages, 2048)).toBe(true); // 阈 1229
+    expect(shouldCompact(messages, 8192)).toBe(false); // 阈 3686
+    expect(shouldCompact(messages, 2048)).toBe(true); // 阈 921
     // ctx 未知时不乱触发
     expect(shouldCompact(messages, 0)).toBe(false);
   });
@@ -267,7 +273,9 @@ describe("上下文压缩", () => {
   it("压缩后必须低于触发阈值，否则等于没压", () => {
     const ctx = 512;
     const budget = ctx * COMPACT_TRIGGER_RATIO;
-    const messages = conversation(8, 200); // 8 轮 × 200 字
+    // 8 轮 × 100 字：单轮加摘要（约 100 token）必须还装得进预算，
+    // 否则"压到阈值以下"这件事本身就不成立（见下方单轮超预算的说明）。
+    const messages = conversation(8, 100);
 
     const plan = planCompaction(messages, ctx);
     expect(plan).not.toBeNull();

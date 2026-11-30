@@ -241,8 +241,14 @@ export interface ChatMessage {
   content: string;
   /** 思考型模型的思维链：只用于显示，发请求时会被忽略 */
   reasoning?: string;
-  /** 消息状态；旧会话没有这个字段，读入时按 ready 处理 */
-  status?: "ready" | "pending" | "error" | "stopped";
+  /**
+   * 消息状态；旧会话没有这个字段，读入时按 ready 处理。
+   *
+   * `truncated` 是"生成成功但被输出上限截断"——内容可能不完整，
+   * 必须和 `stopped`（用户主动停止）、`error`（请求失败）区分开，
+   * 否则用户分不清是模型答完了还是被切断了。
+   */
+  status?: "ready" | "pending" | "error" | "stopped" | "truncated";
   /**
    * 同一条回复的多个版本（重新生成时追加，不覆盖）。
    *
@@ -269,12 +275,32 @@ export interface ChatRequest {
   thinking?: ThinkingMode;
 }
 
+/**
+ * 会话里保存的用量快照。
+ *
+ * 上下文用量属于会话本身：落盘后切走再切回、重启应用都还是真实值，
+ * 不用退化成按字数估的粗值。
+ */
+export interface SessionUsage {
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  ctxSize: number;
+  elapsedMs: number;
+  /** 本会话累计输入 token */
+  totalsPrompt: number;
+  /** 本会话累计输出 token */
+  totalsGenerated: number;
+}
+
 export interface Session {
   id: string;
   title: string;
   model: string;
   updatedAt: number;
   messages: ChatMessage[];
+  /** 最近一次请求的用量；旧会话文件没有这个字段 */
+  usage?: SessionUsage;
 }
 
 export const getAppInfo = () => invoke<AppInfo>("app_info");
@@ -602,6 +628,8 @@ export interface UsagePayload {
   ctxSize: number;
   /** 本次请求耗时（毫秒），用于算 tokens/s */
   elapsedMs: number;
+  /** 结束原因；`length` 表示被输出上限截断 */
+  finishReason?: string;
 }
 
 export const onUsage = (cb: (p: UsagePayload) => void): Promise<UnlistenFn> =>

@@ -35,6 +35,27 @@ pub struct MessageVersion {
     pub reasoning: Option<String>,
 }
 
+/// 一次请求的用量快照，跟着会话一起落盘。
+///
+/// ## 为什么必须存进会话文件，而不是只放在前端内存
+///
+/// 上下文用量是"这个会话"的属性。只放内存的话，切走再切回、或者重启
+/// 应用后就只剩一个按字数估的粗值——用户看不出这个会话到底用了多少。
+/// 存进会话文件后，`list_sessions` 读上来就能恢复真实用量。
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_tokens: u64,
+    pub ctx_size: u64,
+    pub elapsed_ms: u64,
+    /// 本会话累计输入 token
+    pub totals_prompt: u64,
+    /// 本会话累计输出 token
+    pub totals_generated: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
@@ -43,6 +64,9 @@ pub struct Session {
     pub model: String,
     pub updated_at: u64,
     pub messages: Vec<SessionMessage>,
+    /// 最近一次请求的用量。老会话文件没有这个字段，读入为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<SessionUsage>,
 }
 
 fn sessions_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -176,6 +200,7 @@ mod tests {
                     active: None,
                 },
             ],
+            usage: None,
         };
 
         let json = serde_json::to_string(&session).unwrap();
@@ -218,6 +243,7 @@ mod tests {
                 ]),
                 active: Some(1),
             }],
+            usage: None,
         };
 
         let json = serde_json::to_string(&session).unwrap();
@@ -245,5 +271,53 @@ mod tests {
         let plain = serde_json::to_string(&old).unwrap();
         assert!(!plain.contains("\"versions\":null"));
         assert!(!plain.contains("\"active\":null"));
+    }
+
+    /// 用量要跟着会话落盘：切走再切回、重启应用后还能看到真实值。
+    ///
+    /// 旧会话文件没有 `usage` 字段，必须照样能读——否则升级后历史全丢。
+    #[test]
+    fn usage_round_trips_and_old_sessions_still_load() {
+        let session = Session {
+            id: "abc".into(),
+            title: "有用量".into(),
+            model: "m.gguf".into(),
+            updated_at: 1,
+            messages: vec![],
+            usage: Some(SessionUsage {
+                prompt_tokens: 1024,
+                completion_tokens: 102,
+                cached_tokens: 900,
+                ctx_size: 4096,
+                elapsed_ms: 1500,
+                totals_prompt: 2048,
+                totals_generated: 300,
+            }),
+        };
+
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json.contains("\"usage\""));
+        assert!(json.contains("\"promptTokens\":1024"));
+
+        let back: Session = serde_json::from_str(&json).unwrap();
+        let usage = back.usage.expect("用量应能读回");
+        assert_eq!(usage.prompt_tokens, 1024);
+        assert_eq!(usage.totals_generated, 300);
+
+        // 老会话没有 usage：读入 None，不报错
+        let old: Session = serde_json::from_str(
+            r#"{
+                "id": "x", "title": "旧", "model": "m", "updatedAt": 1,
+                "messages": [{ "role": "user", "content": "hi" }]
+            }"#,
+        )
+        .expect("旧格式应能解析");
+        assert!(old.usage.is_none());
+        // 没有用量时不该写出空字段
+        assert!(
+            !serde_json::to_string(&old)
+                .unwrap()
+                .contains("\"usage\":null")
+        );
     }
 }

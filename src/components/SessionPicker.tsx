@@ -10,7 +10,6 @@ interface Props {
   onNew: () => void;
   onDelete: (id: string) => void;
   onDeleteAll: () => void;
-  disabled?: boolean;
 }
 
 /** 会话时间：今天只显示时分，更早显示月-日。 */
@@ -38,7 +37,6 @@ export function SessionPicker({
   onNew,
   onDelete,
   onDeleteAll,
-  disabled = false,
 }: Props) {
   const [open, setOpen] = useState(false);
   /** 清空是破坏性操作，改成两段式：点一下变成"再点一次确认" */
@@ -67,13 +65,12 @@ export function SessionPicker({
   return (
     <div ref={ref} className="relative min-w-0 max-w-[280px] flex-1">
       <button
-        className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] transition-colors disabled:cursor-not-allowed"
+        className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] transition-colors"
         style={{
           background: open ? "var(--surface-muted)" : "var(--surface)",
           borderColor: "var(--border)",
           color: "var(--text)",
         }}
-        disabled={disabled}
         onClick={() => setOpen((v) => !v)}
         title="切换 / 删除历史对话"
         aria-expanded={open}

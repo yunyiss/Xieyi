@@ -176,10 +176,13 @@ export function historyTokens(messages: ChatMessage[]): number {
 /**
  * 判断是否该压缩：历史估算 token 超过 ctx 的某个比例。
  *
- * 0.6 是留了余量的——剩下的要留给输出预算和本轮提问。
- * 触发点比"真的放不下"早很多，是为了在用户察觉之前就悄悄处理掉。
+ * **必须与后端 `service.rs` 的 `HISTORY_BUDGET_RATIO` 保持一致（0.45）**。
+ *
+ * 早先前端按 0.6 触发，后端却只给历史 0.45 的预算：45%–60% 这一段
+ * 前端不压缩、后端静默丢轮次，用户完全不知道上下文已经被裁过。
+ * 对齐后，超出预算的第一时间就压缩成可见的摘要，不会再有"悄悄丢历史"。
  */
-export const COMPACT_TRIGGER_RATIO = 0.6;
+export const COMPACT_TRIGGER_RATIO = 0.45;
 
 export function shouldCompact(
   messages: ChatMessage[],

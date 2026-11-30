@@ -284,6 +284,11 @@ struct UsagePayload {
     ctx_size: u64,
     /// 本次请求耗时（毫秒），用于算 tokens/s
     elapsed_ms: u64,
+    /// 结束原因（llama.cpp 的 `finish_reason`）。
+    ///
+    /// `length` 表示被输出上限截断——正文可能不完整，界面需要明确提示，
+    /// 否则用户只会看到一段戛然而止的回复，分不清"停了"和"截断了"。
+    finish_reason: String,
 }
 
 /// 质检报告：某个片段翻完之后被查出了问题（可能已重试修好）。
@@ -2120,6 +2125,7 @@ async fn stream_completion_with(
                 cached_tokens,
                 ctx_size: params::ctx_of(app, model),
                 elapsed_ms: started.elapsed().as_millis() as u64,
+                finish_reason: finish_reason.clone(),
             },
         );
     }
@@ -2664,6 +2670,10 @@ pub fn set_glossary(app: AppHandle, entries: Vec<GlossaryEntry>) -> Result<(), S
 /// 按默认 ctx 4096 算：输出预算最多 2048，留给输入约 2048 token ≈ 4000 字符。
 /// 之前写 6000 是按 8192 ctx 拍的，对 4096 的模型其实已经超了；
 /// 现在按"当前模型的 ctx"动态算，见 [`history_budget`]。
+///
+/// **前端 `lib/chat.ts` 的 `COMPACT_TRIGGER_RATIO` 必须等于这个值**：
+/// 前端在同一个阈值上先做"摘要压缩"（会话里有可见的摘要消息），
+/// 否则这里会静默丢掉更早的轮次，用户看不出上下文已经被裁。
 const HISTORY_BUDGET_RATIO: f64 = 0.45;
 
 /// 至少给对话历史留这么多字符，免得极小 ctx 下一点上下文都带不上。

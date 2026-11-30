@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { LoadIndicator, toLoadState, type LoadState } from "../components/LoadIndicator";
 import {
@@ -28,6 +28,7 @@ import {
   type LocalModel,
   type RouterModel,
   type Session,
+  type SessionUsage,
   type ThinkingMode,
   type UsagePayload,
 } from "../lib/ipc";
@@ -36,6 +37,7 @@ import {
   appendVersion,
   applyCompaction,
   canRegenerateAt,
+  historyTokens,
   hydrateMessages,
   indexOfMessage,
   makeMessage,
@@ -187,18 +189,46 @@ export function Chat({
   const listRef = useRef<HTMLDivElement>(null);
   const unlistenRef = useRef<UnlistenFn | null>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
-  /** 本次请求已经流出来的文本，用于失败时判断"要不要保留半截回复"。 */
-  const streamedRef = useRef("");
   /** 当前正在进行的请求 id：思维链事件按它过滤 */
   const activeIdRef = useRef("");
   /** 用户点了停止：请求失败时要区分"主动中断"与"真出错" */
   const stoppedRef = useRef(false);
+  /** 本次请求是否被输出上限截断（`finish_reason == "length"`） */
+  const truncatedRef = useRef(false);
   /** 思维链正文的实时副本：请求结束时把它写进这条回复，之后还能回看 */
   const reasoningRef = useRef("");
+  /** 当前会话 id 的同步副本：异步回调里判断"还在原来那个会话吗" */
+  const sessionIdRef = useRef(sessionId);
+  /**
+   * 会话切换代数：切换 / 新建时 +1。
+   *
+   * 请求是在 `await` 之后才回来的，如果这期间用户切了会话，
+   * 闭包里的 `sessionId` 仍指向旧会话——直接 `setMessages` 就会把
+   * 新会话的内容换成旧会话的（"聊完切下一个窗口还是上一个"的根因）。
+   */
+  const sessionEpochRef = useRef(0);
+  /** 刚被删掉的会话：迟到的回复不能再写回，否则会把删掉的会话重新创建出来 */
+  const discardedSessionRef = useRef("");
+  /**
+   * 每个会话自己的用量记录。
+   *
+   * 用量（以及累计值）是"这个会话"的状态：切走再切回来要能恢复，
+   * 否则圆环一律归零，用户看不出上下文到底用了多少。
+   */
+  const usageBySessionRef = useRef(
+    new Map<string, { usage: UsagePayload; totals: { prompt: number; generated: number } }>(),
+  );
+  /** 每个会话各自的输入草稿：切走再回来，写到一半的内容还在，也不会串台 */
+  const draftsRef = useRef(new Map<string, string>());
 
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
+
+  // 输入框内容随时记到"当前会话"名下，切换时再各取各的
+  useEffect(() => {
+    draftsRef.current.set(sessionIdRef.current, input);
+  }, [input]);
 
   const refresh = useCallback(async () => {
     try {
@@ -265,11 +295,23 @@ export function Chat({
 
   // 每次补全的真实 token 用量，用来显示"上下文用了多少"
   useTauriEvent(onUsage, (p) => {
+    // 上一个会话迟到的用量不能算到当前会话头上
+    if (p.requestId !== activeIdRef.current) return;
+
+    const sid = sessionIdRef.current;
+    const prev = usageBySessionRef.current.get(sid)?.totals ?? {
+      prompt: 0,
+      generated: 0,
+    };
+    const totals = {
+      prompt: prev.prompt + p.promptTokens,
+      generated: prev.generated + p.completionTokens,
+    };
+    usageBySessionRef.current.set(sid, { usage: p, totals });
+    // 被输出上限截断时，正文已经发出但可能不完整——记下来，随回复标进气泡
+    if (p.finishReason === "length") truncatedRef.current = true;
     setUsage(p);
-    setTotals((t) => ({
-      prompt: t.prompt + p.promptTokens,
-      generated: t.generated + p.completionTokens,
-    }));
+    setTotals(totals);
   });
 
   // 思维链增量：跟着当前请求走，避免别的请求或上一轮的残留混进来
@@ -334,6 +376,20 @@ export function Chat({
       ? firstUser.content.slice(0, 24).replace(/\s+/g, " ")
       : "新对话";
 
+    // 用量跟着会话一起落盘：切回来、重启应用都能看到真实值
+    const measured = usageBySessionRef.current.get(id);
+    const usage: SessionUsage | undefined = measured
+      ? {
+          promptTokens: measured.usage.promptTokens,
+          completionTokens: measured.usage.completionTokens,
+          cachedTokens: measured.usage.cachedTokens,
+          ctxSize: measured.usage.ctxSize,
+          elapsedMs: measured.usage.elapsedMs,
+          totalsPrompt: measured.totals.prompt,
+          totalsGenerated: measured.totals.generated,
+        }
+      : undefined;
+
     try {
       await saveSession({
         id,
@@ -341,6 +397,7 @@ export function Chat({
         model: currentModel,
         updatedAt: 0,
         messages: msgs,
+        ...(usage ? { usage } : {}),
       });
       setSessions(await listSessions());
     } catch (e) {
@@ -369,10 +426,16 @@ export function Chat({
       return;
     }
 
+    // 这次请求属于哪个会话、哪一代：请求回来时靠它判断用户有没有切走。
+    const requestSession = sessionIdRef.current;
+    const requestEpoch = sessionEpochRef.current;
+    const stale = () => sessionEpochRef.current !== requestEpoch;
+
     setError("");
     setBusy(true);
     stoppedRef.current = false;
-    streamedRef.current = "";
+    truncatedRef.current = false;
+    let streamed = "";
     // 新请求的思维链重新开始，默认展开——要让用户看到"模型在想，没卡住"
     reasoningRef.current = "";
     setReasoning("");
@@ -380,18 +443,24 @@ export function Chat({
     const id = newRequestId();
     activeIdRef.current = id;
     unlistenRef.current?.();
-    unlistenRef.current = await onToken((p) => {
-      if (p.requestId !== id) return;
-      streamedRef.current += p.token;
-      // 按消息 id 更新，不再假设"最后一条就是回复"——重试/编辑时更稳
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === replyId ? { ...m, content: m.content + p.token } : m,
-        ),
-      );
-    });
+    // 每个请求持有自己的注销函数：晚到的旧请求不能把新请求的订阅摘掉
+    let unlisten: UnlistenFn = () => {};
+    // 压缩后的显示基准要带到 catch 里：切走时也要把正确的内容存回原会话
+    let compactedDisplay: ChatMessage[] | null = null;
 
     try {
+      unlisten = await onToken((p) => {
+        if (p.requestId !== id || stale()) return;
+        streamed += p.token;
+        // 按消息 id 更新，不再假设"最后一条就是回复"——重试/编辑时更稳
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === replyId ? { ...m, content: m.content + p.token } : m,
+          ),
+        );
+      });
+      unlistenRef.current = unlisten;
+
       // 历史太长时先压缩：把最早的几轮换成一份摘要，避免后端的硬裁剪
       // 把关键信息（定好的译法、术语）整段丢掉。
       // 压缩失败不该挡住这次对话——退回让后端按轮次裁，至少还能用。
@@ -399,10 +468,9 @@ export function Chat({
       // 也不要因为"本地还没读到 ctx"就把整段历史直接甩给后端硬裁。
       const ctx = localModels.find((m) => m.id === model)?.ctxSize ?? 4096;
       let outboundFinal = outbound;
+
       // 摘要也要写回会话，否则下一次发送会把同样几轮再压一遍，
       // 每次对话都白烧一次模型调用。
-      let compactedDisplay: ChatMessage[] | null = null;
-
       const plan = planCompaction(outbound, ctx);
       if (plan) {
         try {
@@ -430,6 +498,9 @@ export function Chat({
       const think = reasoningRef.current.trim();
       // 压缩过就把"摘要 + 保留的消息"作为新的显示基准，回复追加在它后面
       const base = compactedDisplay ?? display;
+      // 被输出上限截断的成功回复：内容保留，但标成 truncated，
+      // 否则用户看到一段戛然而止的答案会以为模型答完了。
+      const doneStatus = truncatedRef.current ? "truncated" : "ready";
       const finalMessages: ChatMessage[] = base.map(
         (m): ChatMessage => {
           if (m.id !== replyId) return m;
@@ -437,23 +508,58 @@ export function Chat({
           // 重新生成：把"旧回复"作为上一版留下，新内容作为当前版。
           // 这样用户可以来回切换对比，而不是生成一次就永久丢掉上一次的结果。
           if (branchFrom) {
-            return appendVersion(branchFrom, full, think || undefined);
+            return {
+              ...appendVersion(branchFrom, full, think || undefined),
+              status: doneStatus,
+            };
           }
 
           return {
             ...m,
             content: full,
-            status: "ready",
+            status: doneStatus,
             ...(think ? { reasoning: think } : {}),
           };
         },
       );
+      // 用户已经切到别的会话：这条回复属于原会话，安静地存回去，
+      // 但绝不 setMessages——那正是"换了会话还用上一个上下文"的根源。
+      if (stale()) {
+        if (requestSession !== discardedSessionRef.current) {
+          await persist(finalMessages, model, requestSession);
+        }
+        return;
+      }
+
       setMessages(finalMessages);
-      await persist(finalMessages, model, sessionId);
+      await persist(finalMessages, model, requestSession);
     } catch (e) {
-      // 主动停止不算错误：气泡自己会显示"已停止"，不再弹红条
-      const stopped = stoppedRef.current;
+      const outOfDate = stale();
+      // 主动停止不算错误：气泡自己会显示"已停止"，不再弹红条。
+      // 已经切走的请求同样不该在当前会话里弹红条。
+      const stopped = stoppedRef.current || outOfDate;
       if (!stopped) setError(String(e));
+
+      if (outOfDate) {
+        // 把这次请求的"遗迹"存回它自己的会话：有半截回复就标 stopped，
+        // 一个字都没有就只留用户的提问。当前界面一个字都不动。
+        const base = compactedDisplay ?? display;
+        const salvaged: ChatMessage[] = [];
+        for (const m of base) {
+          if (m.id !== replyId) {
+            salvaged.push(m);
+          } else if (branchFrom) {
+            // 重新生成：旧版本原样保留，不拿半截新内容污染它
+            salvaged.push(branchFrom);
+          } else if (streamed.trim()) {
+            salvaged.push({ ...m, content: streamed, status: "stopped" });
+          }
+        }
+        if (requestSession !== discardedSessionRef.current) {
+          await persist(salvaged, model, requestSession);
+        }
+        return;
+      }
 
       // 已经流出一部分就留着，标成 error/stopped 让用户知道它不完整；
       // 一个字都没有时收掉空回复气泡，只保留提问（操作条上的"重试"仍然可用）。
@@ -461,7 +567,7 @@ export function Chat({
       // 例外：正在重新生成的那条（branchFrom 非空）本来就有旧版本，
       // 更不能删——它的 id 被新占位复用了，删掉等于把用户之前的译文也抹了。
       setMessages((prev) => {
-        if (!streamedRef.current.trim()) {
+        if (!streamed.trim()) {
           if (branchFrom) {
             // 恢复成发起重新生成之前的样子：旧内容与旧版本都在
             return prev.map((m) =>
@@ -477,13 +583,17 @@ export function Chat({
         );
       });
     } finally {
-      unlistenRef.current?.();
-      unlistenRef.current = null;
-      activeIdRef.current = "";
-      // 清掉"进行中"的副本；已完成的思维链已经挂在消息上了
-      reasoningRef.current = "";
-      setReasoning("");
-      setBusy(false);
+      unlisten();
+      if (unlistenRef.current === unlisten) unlistenRef.current = null;
+      // 只有"当前请求"才能收掉进行中状态：用户切走后这条请求还在后台跑，
+      // 新会话里可能已经发起了新的请求，不能被它误置成空闲。
+      if (activeIdRef.current === id) {
+        activeIdRef.current = "";
+        // 清掉"进行中"的副本；已完成的思维链已经挂在消息上了
+        reasoningRef.current = "";
+        setReasoning("");
+        setBusy(false);
+      }
     }
   };
 
@@ -496,6 +606,8 @@ export function Chat({
     // 先插入一条 pending 的占位回复：流式 token 按 id 往这条上追加
     const reply = makeMessage("assistant", "", { status: "pending" });
     setMessages([...history, reply]);
+    // 提问立刻落盘：生成中途切走/崩溃时，这句话不会连同会话一起消失
+    await persist(history, model, sessionIdRef.current);
 
     // 快捷指令**并进用户消息**，不单独发一条 system：
     // 多数本地模型的对话模板只认开头那条 system，中途插入的会被忽略，
@@ -587,6 +699,7 @@ export function Chat({
     const history = messagesRef.current.slice(0, at + 1);
     const reply = makeMessage("assistant", "", { status: "pending" });
     setMessages([...history, reply]);
+    await persist(history, model, sessionIdRef.current);
     await sendWith([...history, reply], history, reply.id);
   };
 
@@ -608,38 +721,81 @@ export function Chat({
     const reply = makeMessage("assistant", "", { status: "pending" });
 
     setMessages([...history, reply]);
+    await persist(history, model, sessionIdRef.current);
     await sendWith([...history, reply], history, reply.id);
+  };
+
+  /**
+   * 切到另一个会话 / 开新会话时统一走这里。
+   *
+   * 除了换 id 与消息，还要同步更新 ref 并让「代数」+1：仍在生成的请求
+   * 回来时会发现代数变了，于是只把结果存回它自己的会话，不再
+   * `setMessages` 覆盖现在这个——这就是"切换会话后还是上一个上下文"的根因。
+   */
+  const enterSession = (id: string) => {
+    sessionIdRef.current = id;
+    sessionEpochRef.current += 1;
+    // 旧请求的思维链不能再继续显示在新会话里
+    activeIdRef.current = "";
+    setReasoning("");
+    // 后台可能还有生成在跑，但它不该把新会话挡成"进行中"
+    setBusy(false);
+    setSessionId(id);
+    // 用量与错误都是"这个会话"的状态：有记录就恢复，没有就交回去
+    // （没有真实用量的会话由 ContextMeter 按消息估算）
+    const saved = usageBySessionRef.current.get(id);
+    setUsage(saved?.usage ?? null);
+    setTotals(saved?.totals ?? { prompt: 0, generated: 0 });
+    // 草稿也跟着会话走，切回来能接着写
+    setInput(draftsRef.current.get(id) ?? "");
+    setError("");
+    setEditing(null);
   };
 
   const switchSession = (id: string) => {
     const target = sessions.find((s) => s.id === id);
-    if (!target) return;
+    if (!target || id === sessionIdRef.current) return;
 
-    setSessionId(id);
+    // 会话文件里存了上次的真实用量（重启后也一样）。
+    // 内存里没有这个会话的记录时，用它恢复，别退化成纯估算。
+    if (!usageBySessionRef.current.has(id) && target.usage) {
+      const u = target.usage;
+      usageBySessionRef.current.set(id, {
+        usage: {
+          requestId: "",
+          promptTokens: u.promptTokens,
+          completionTokens: u.completionTokens,
+          cachedTokens: u.cachedTokens,
+          ctxSize: u.ctxSize,
+          elapsedMs: u.elapsedMs,
+        },
+        totals: { prompt: u.totalsPrompt, generated: u.totalsGenerated },
+      });
+    }
+
+    enterSession(id);
     setMessages(hydrateMessages(target.messages));
     // 会话里记的模型可能是翻译模型（或早已被移除），直接 setModel 会把
     // 一个不能对话的模型塞回输入区。只在它确实可用时才恢复。
     if (target.model && models.some((m) => m.id === target.model)) {
       setModel(target.model);
     }
-    setTotals({ prompt: 0, generated: 0 });
-    setError("");
-    setEditing(null);
   };
 
   const newSession = () => {
-    setSessionId(newSessionId());
+    enterSession(newSessionId());
     setMessages([]);
-    setTotals({ prompt: 0, generated: 0 });
-    setError("");
-    setEditing(null);
   };
 
   const removeSession = async (id: string) => {
     try {
       await deleteSession(id);
+      // 迟到的回复不能再写回来，否则会把刚删掉的会话重新创建出来
+      discardedSessionRef.current = id;
+      usageBySessionRef.current.delete(id);
+      draftsRef.current.delete(id);
       // 删掉的正是当前这条，就顺手开一个新的，避免停在一个已经不存在的会话上
-      if (id === sessionId) newSession();
+      if (id === sessionIdRef.current) newSession();
       setSessions(await listSessions());
     } catch (e) {
       setError(String(e));
@@ -649,6 +805,9 @@ export function Chat({
   const removeAllSessions = async () => {
     try {
       await deleteAllSessions();
+      // 当前会话可能还有请求在跑：标成"已删除"，免得它把会话文件写回来
+      discardedSessionRef.current = sessionIdRef.current;
+      usageBySessionRef.current.clear();
       newSession();
       setSessions(await listSessions());
     } catch (e) {
@@ -668,6 +827,13 @@ export function Chat({
     sessions.find((s) => s.id === sessionId)?.title ?? "新对话";
   const currentModel = localModels.find((m) => m.id === model);
   const supportsThinking = currentModel?.supportsThinking ?? false;
+  /**
+   * 没有真实用量时的估算占用。
+   *
+   * 切到历史会话（或刚启动应用）时还没有本机请求的用量数据，
+   * 用消息长度估一个，至少能看出"这个会话离上限还有多远"。
+   */
+  const estimatedTokens = useMemo(() => historyTokens(messages), [messages]);
 
   return (
     <div className="flex h-full flex-col gap-3 p-4">
@@ -681,7 +847,6 @@ export function Chat({
           onNew={newSession}
           onDelete={removeSession}
           onDeleteAll={removeAllSessions}
-          disabled={busy}
         />
 
         <span className="ml-auto truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
@@ -812,10 +977,16 @@ export function Chat({
                       >
                         {m.content || (busy && isLast && !reasoning ? "…" : "")}
                       </div>
-                      {/* 失败/中断时明确标出来，半截回复不会被误当成完整答案 */}
-                      {(m.status === "error" || m.status === "stopped") && (
+                      {/* 失败/中断/截断都明确标出来，半截回复不会被误当成完整答案 */}
+                      {(m.status === "error" ||
+                        m.status === "stopped" ||
+                        m.status === "truncated") && (
                         <span className="px-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                          {m.status === "stopped" ? "已停止，回复可能不完整" : "生成中断，回复可能不完整"}
+                          {m.status === "stopped"
+                            ? "已停止，回复可能不完整"
+                            : m.status === "truncated"
+                              ? "达到输出上限，回复被截断（可调大上下文或调低思考档位后重试）"
+                              : "生成中断，回复可能不完整"}
                         </span>
                       )}
                     </div>
@@ -1008,6 +1179,7 @@ export function Chat({
                 usage={usage}
                 ctxSize={currentModel?.ctxSize ?? 0}
                 totals={totals}
+                estimated={estimatedTokens}
               />
 
               <ModelPicker
