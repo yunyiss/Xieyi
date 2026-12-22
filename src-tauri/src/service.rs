@@ -617,6 +617,27 @@ pub struct TranslateRequest {
     pub skip_cache: bool,
 }
 
+/// 原文片段与它的译文。
+///
+/// 翻译本来就是**按片段**做的，这里把对应关系一并带回前端，
+/// 供「选中原文/译文时高亮对应片段」使用。
+///
+/// 只做到片段级（段落/句子），不做词级对齐：词对齐需要额外的对齐模型，
+/// 收益与体积/复杂度不成正比；选中单个词时高亮它所在的整句，
+/// 已经能回答「这句译文是从哪来的」。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslateSegment {
+    pub source: String,
+    pub target: String,
+    /// 原文 UTF-16 半开区间，与 JS 字符串下标一致。
+    pub source_start: usize,
+    pub source_end: usize,
+    /// 译文 UTF-16 半开区间（不含片段之间的拼接符）。
+    pub target_start: usize,
+    pub target_end: usize,
+}
+
 /// 翻译结果 + 是否来自缓存。
 ///
 /// 带上 `from_cache` 是为了让界面能明确告诉用户「这是旧结果」。
@@ -629,6 +650,8 @@ pub struct TranslateResult {
     /// 多段文本只要有一段重新生成过就是 false —— 否则用户会误以为
     /// 「全都命中」，而实际部分是新生成的。
     pub from_cache: bool,
+    /// 片段级对齐关系，顺序与 `text` 的拼接顺序一致。
+    pub segments: Vec<TranslateSegment>,
 }
 
 pub struct AppState {
@@ -1445,11 +1468,45 @@ impl Service {
             ModelStatePayload::simple(model, "warm").with_load_info(&info),
         );
 
+        // 路由只允许一个模型驻留：加载 B 会把 A 挤掉，但 A 不会自己发
+        // cold 事件。用路由器真实状态校正一次，避免界面同时显示两个「已加载」。
+        self.sync_loaded_with_router(app).await;
+
         // 加载结束，摘掉探针；后面的请求日志不再影响状态。
         if let Ok(mut guard) = self.probe.lock() {
             *guard = None;
         }
         Ok(())
+    }
+
+    /// 用路由器 `/models` 的真实状态校正缓存的 `loaded`，并给被挤掉的模型补 cold。
+    async fn sync_loaded_with_router(&self, app: &AppHandle) {
+        let Ok(models) = self.get_models().await else {
+            return;
+        };
+        let now_loaded: Vec<String> = models
+            .iter()
+            .filter(|m| matches!(m.state.as_str(), "loading" | "loaded" | "warming"))
+            .map(|m| m.id.clone())
+            .collect();
+
+        let evicted = {
+            let mut guard = self.loaded.lock().await;
+            let evicted: Vec<String> = guard
+                .iter()
+                .filter(|id| !now_loaded.contains(id))
+                .cloned()
+                .collect();
+            *guard = now_loaded;
+            evicted
+        };
+
+        for id in evicted {
+            let _ = app.emit(
+                "model://state-changed",
+                ModelStatePayload::simple(&id, "cold"),
+            );
+        }
     }
 
     pub async fn unload(&self, app: &AppHandle, model: &str) -> Result<(), String> {
@@ -1468,6 +1525,7 @@ impl Service {
             "model://state-changed",
             ModelStatePayload::simple(model, "cold"),
         );
+        self.sync_loaded_with_router(app).await;
         Ok(())
     }
 
@@ -1816,10 +1874,14 @@ pub async fn abort(
 
     for m in targets {
         let state_now = s.state_of(&m).await.unwrap_or_default();
-        if state_now == "loading" || state_now == "loaded" {
+        if matches!(state_now.as_str(), "loading" | "loaded" | "warming") {
             let _ = s.unload(&app, &m).await;
         }
     }
+
+    // 被路由器挤掉、但缓存里还留着的模型也要补一条 cold，
+    // 否则下拉里会一直显示「已加载」。
+    s.sync_loaded_with_router(&app).await;
 
     Ok(())
 }
@@ -2597,6 +2659,9 @@ pub async fn translate(
     let _ = app.emit("translate://progress", TranslateProgress { done: 0, total });
 
     let mut output = String::new();
+    let mut aligned: Vec<TranslateSegment> = Vec::with_capacity(total);
+    // 译文的 UTF-16 长度游标。按字节算会与 JS 下标错位（中文 3 字节 / 1 个 UTF-16）。
+    let mut target_u16 = 0usize;
     // 整段全部命中才算「来自缓存」。
     // 多段文本里只要有一段重新生成，就不能告诉用户「都是旧的」。
     let mut all_cached = !segments.is_empty();
@@ -2622,11 +2687,22 @@ pub async fn translate(
             .await?;
         all_cached = all_cached && from_cache;
 
+        let target_start = target_u16;
+        target_u16 += translated.encode_utf16().count();
+        aligned.push(TranslateSegment {
+            source: segment.text.clone(),
+            target: translated.clone(),
+            source_start: segment.source_start,
+            source_end: segment.source_end,
+            target_start,
+            target_end: target_u16,
+        });
         output.push_str(&translated);
 
         if index + 1 < total {
             let joiner = segmenter::joiner(segment.paragraph, &request.target);
             output.push_str(joiner);
+            target_u16 += joiner.encode_utf16().count();
             let _ = app.emit(
                 "llm://token",
                 TokenPayload {
@@ -2654,6 +2730,7 @@ pub async fn translate(
     Ok(TranslateResult {
         text: output,
         from_cache: all_cached,
+        segments: aligned,
     })
 }
 

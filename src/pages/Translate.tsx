@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { LoadIndicator, toLoadState, type LoadState } from "../components/LoadIndicator";
@@ -29,10 +30,25 @@ import {
   type QualityReport,
   type RouterModel,
   type RuntimeStatus,
+  type TranslateSegment,
 } from "../lib/ipc";
+import { alignSegments, segmentsInRange } from "../lib/translationAlignment";
 import { useTauriEvent } from "../lib/useTauriEvent";
 
 const TARGETS = TARGET_LANGUAGES;
+
+/**
+ * 原文 textarea 与镜像层必须使用**完全相同**的文字排版，
+ * 否则高亮背景会和实际文字错位。两处都消费这一份常量。
+ */
+const EDITOR_TEXT_STYLE: CSSProperties = {
+  fontFamily: "inherit",
+  letterSpacing: 0,
+  tabSize: 4,
+  whiteSpace: "pre-wrap",
+  overflowWrap: "break-word",
+  wordBreak: "normal",
+};
 
 
 /** 质检提示：平时只是一个数字，鼠标悬停才展开细节，不打扰正常翻译。 */
@@ -97,6 +113,18 @@ export function Translate({
   const [target, setTarget] = useState("zh");
   const [input, setInput] = useState("");
   const [output, setOutput] = useState("");
+  /**
+   * 本次译文的片段对齐关系（原文片段 ↔ 译文片段）。
+   *
+   * 只有翻译完成后才有；流式生成期间保持空数组，界面按纯文本渲染。
+   */
+  const [segments, setSegments] = useState<TranslateSegment[]>([]);
+  /** 当前联动的片段区间（闭区间），`null` 表示没有选中。 */
+  const [active, setActive] = useState<[number, number] | null>(null);
+  const mirrorRef = useRef<HTMLDivElement | null>(null);
+  const targetRef = useRef<HTMLParagraphElement | null>(null);
+  const [sendMenu, setSendMenu] = useState(false);
+  const sendMenuRef = useRef<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -130,6 +158,107 @@ export function Translate({
   const toastTimer = useRef<number | null>(null);
 
   const unlistenRef = useRef<UnlistenFn | null>(null);
+
+  // 「在对话中调整」右侧的小菜单：选发送原文还是译文
+  useEffect(() => {
+    if (!sendMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (!sendMenuRef.current?.contains(e.target as Node)) setSendMenu(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSendMenu(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [sendMenu]);
+
+  /**
+   * 片段在原文/译文里的位置。
+   *
+   * 原文被编辑过之后对不上，所以 `onChange` 里会清空 `segments`；
+   * 这里只在同一次翻译结果内使用。
+   */
+  const alignment = useMemo(
+    () => alignSegments(input, output, segments),
+    [input, output, segments],
+  );
+
+  /** 只在区间真的变化时才更新，避免 selectionchange → 重渲染 → 再触发的循环。 */
+  const setActiveRange = useCallback((next: [number, number] | null) => {
+    setActive((prev) => {
+      if (prev === null && next === null) return prev;
+      if (prev && next && prev[0] === next[0] && prev[1] === next[1]) return prev;
+      return next;
+    });
+  }, []);
+
+  /** 选中原文：高亮它覆盖到的译文片段。 */
+  const onSourceSelect = (el: HTMLTextAreaElement) => {
+    setActiveRange(
+      segmentsInRange(alignment, "source", el.selectionStart, el.selectionEnd),
+    );
+  };
+
+  /** 选中译文：反查原文片段。 */
+  const onTargetSelect = useCallback(() => {
+    const root = targetRef.current;
+    const sel = window.getSelection();
+    if (!root || !sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!root.contains(range.commonAncestorContainer)) return;
+    if (sel.isCollapsed) {
+      setActiveRange(null);
+      return;
+    }
+
+    let first = -1;
+    let last = -1;
+    for (const el of root.querySelectorAll<HTMLElement>("[data-seg]")) {
+      let hit = false;
+      try {
+        hit = range.intersectsNode(el);
+      } catch {
+        // 少数环境（如 jsdom 的旧版本）没有实现，退回下面的锚点判断
+      }
+      if (!hit) continue;
+      const i = Number(el.dataset.seg);
+      if (first < 0) first = i;
+      last = i;
+    }
+
+    // 兜底：按选区锚点所在的片段定位
+    if (first < 0) {
+      const node = sel.anchorNode;
+      const el =
+        node?.nodeType === Node.TEXT_NODE
+          ? node.parentElement
+          : (node as HTMLElement | null);
+      const span = el?.closest?.<HTMLElement>("[data-seg]") ?? null;
+      if (span) first = last = Number(span.dataset.seg);
+    }
+
+    setActiveRange(first < 0 ? null : [first, last]);
+  }, [setActiveRange]);
+
+  /**
+   * 键盘选择（Shift+方向键）不会在 `<p>` 上触发 mouseup/keyup，
+   * 统一听 `selectionchange`，只要选区落在译文里就重算。
+   */
+  useEffect(() => {
+    const onChange = () => {
+      const sel = window.getSelection();
+      const root = targetRef.current;
+      if (!root || !sel || sel.rangeCount === 0) return;
+      if (!root.contains(sel.getRangeAt(0).commonAncestorContainer)) return;
+      onTargetSelect();
+    };
+    document.addEventListener("selectionchange", onChange);
+    return () => document.removeEventListener("selectionchange", onChange);
+  }, [onTargetSelect]);
 
   /**
    * 准备模型列表：**只扫目录，不启动引擎**。
@@ -283,6 +412,9 @@ export function Translate({
 
     setError("");
     setOutput("");
+    setSegments([]);
+    setActive(null);
+    setSendMenu(false);
     setBusy(true);
     setSegmentProgress({ done: 0, total: 0 });
     setQuality([]);
@@ -315,6 +447,7 @@ export function Translate({
       // 用户点「重新翻译」看到一样的译文会以为按钮坏了。
       const text = result.text ?? "";
       setOutput(text);
+      setSegments(result.segments ?? []);
       setFromCache(Boolean(result.fromCache));
       if (result.fromCache) showToast("来自缓存");
     } catch (e) {
@@ -435,12 +568,66 @@ export function Translate({
             <span>原文</span>
             <span className="tabular-nums opacity-80">{input.length} 字</span>
           </header>
-          <textarea
-            className="min-h-0 flex-1 resize-none bg-transparent px-3.5 py-3 text-[13px] leading-relaxed outline-none placeholder:opacity-40"
-            placeholder="粘贴或输入要翻译的内容…"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-          />
+          {/*
+            原文高亮层：textarea 里没法给任意区间上色，所以用一层
+            **文字透明**、样式完全一致的镜像文本垫在下面，只在需要
+            联动的片段上画背景色；textarea 本身保持可编辑、可选中。
+          */}
+          <div className="relative min-h-0 flex-1">
+            {alignment.length > 0 && (
+              <div
+                ref={mirrorRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words px-3.5 py-3 text-[13px] leading-relaxed"
+                style={{ ...EDITOR_TEXT_STYLE, color: "transparent" }}
+              >
+                {alignment.map((a, i) => {
+                  const from = i === 0 ? 0 : alignment[i - 1].sourceEnd;
+                  const on =
+                    active !== null && i >= active[0] && i <= active[1];
+                  return (
+                    <Fragment key={i}>
+                      {input.slice(from, a.sourceStart)}
+                      <span
+                        data-src-seg={i}
+                        data-active={on ? "true" : undefined}
+                        style={
+                          on
+                            ? {
+                                background:
+                                  "color-mix(in srgb, var(--brand) 22%, transparent)",
+                                borderRadius: 2,
+                              }
+                            : undefined
+                        }
+                      >
+                        {input.slice(a.sourceStart, a.sourceEnd)}
+                      </span>
+                    </Fragment>
+                  );
+                })}
+                {input.slice(alignment[alignment.length - 1].sourceEnd)}
+              </div>
+            )}
+            <textarea
+              className="relative h-full w-full min-h-0 resize-none bg-transparent px-3.5 py-3 text-[13px] leading-relaxed outline-none placeholder:opacity-40"
+              style={EDITOR_TEXT_STYLE}
+              placeholder="粘贴或输入要翻译的内容…"
+              value={input}
+              onChange={(e) => {
+                setInput(e.target.value);
+                // 原文变了，旧的片段对齐立即失效
+                setSegments([]);
+                setActive(null);
+              }}
+              onSelect={(e) => onSourceSelect(e.currentTarget)}
+              onScroll={(e) => {
+                if (mirrorRef.current) {
+                  mirrorRef.current.scrollTop = e.currentTarget.scrollTop;
+                }
+              }}
+            />
+          </div>
         </section>
 
         <section className="card relative flex min-h-0 flex-col overflow-hidden">
@@ -529,7 +716,7 @@ export function Translate({
                 targetLabel={
                   TARGETS.find((l) => l.value === target)?.label ?? "目标语言"
                 }
-                onRetry={handleRun}
+                onRetry={() => void handleRun({ skipCache: true })}
                 onSendToChat={
                   onSendToChat && output ? () => onSendToChat(output) : undefined
                 }
@@ -540,8 +727,44 @@ export function Translate({
                 {engineError}
               </p>
             ) : output ? (
-              <p className="m-0 whitespace-pre-wrap text-[13px] leading-relaxed">
-                {output}
+              <p
+                ref={targetRef}
+                className="m-0 whitespace-pre-wrap text-[13px] leading-relaxed"
+                onMouseUp={onTargetSelect}
+                onKeyUp={onTargetSelect}
+              >
+                {alignment.length > 0 ? (
+                  <>
+                    {alignment.map((a, i) => {
+                      const from = i === 0 ? 0 : alignment[i - 1].targetEnd;
+                      const on =
+                        active !== null && i >= active[0] && i <= active[1];
+                      return (
+                        <Fragment key={i}>
+                          {output.slice(from, a.targetStart)}
+                          <span
+                            data-seg={i}
+                            data-active={on ? "true" : undefined}
+                            style={
+                              on
+                                ? {
+                                    background:
+                                      "color-mix(in srgb, var(--brand) 22%, transparent)",
+                                    borderRadius: 2,
+                                  }
+                                : undefined
+                            }
+                          >
+                            {output.slice(a.targetStart, a.targetEnd)}
+                          </span>
+                        </Fragment>
+                      );
+                    })}
+                    {output.slice(alignment[alignment.length - 1].targetEnd)}
+                  </>
+                ) : (
+                  output
+                )}
               </p>
             ) : (
               <p className="m-0 text-[13px]" style={{ color: "var(--text-muted)" }}>
@@ -571,13 +794,92 @@ export function Translate({
         />
 
         {output && onSendToChat && (
-          <Button
-            size="lg"
-            onClick={() => onSendToChat(output)}
-            title="把译文带到对话页，可以润色、改语意、增减内容"
-          >
-            在对话中调整
-          </Button>
+          <div ref={sendMenuRef} className="relative inline-flex">
+            <Button
+              size="lg"
+              style={{ borderTopRightRadius: 0, borderBottomRightRadius: 0 }}
+              onClick={() => onSendToChat(output)}
+              title="把译文带到对话页，可以润色、改语意、增减内容"
+            >
+              在对话中调整
+            </Button>
+            <Button
+              size="lg"
+              style={{
+                borderTopLeftRadius: 0,
+                borderBottomLeftRadius: 0,
+                paddingLeft: 8,
+                paddingRight: 8,
+                marginLeft: -1,
+              }}
+              onClick={() => setSendMenu((v) => !v)}
+              aria-label="选择要发送的内容"
+              aria-expanded={sendMenu}
+              title="选择发送原文或译文"
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden
+                style={{
+                  transform: sendMenu ? "rotate(180deg)" : "none",
+                  transition: "transform var(--dur) var(--ease-out)",
+                }}
+              >
+                <path
+                  d="M6 9l6 6 6-6"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </Button>
+
+            {sendMenu && (
+              <div
+                className="popover absolute bottom-full left-0 z-30 mb-2 w-52 p-1"
+                style={{ animation: "pop-in-up var(--dur) var(--ease-out) both" }}
+              >
+                <button
+                  type="button"
+                  className="row flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-[12px]"
+                  style={{ color: "var(--text)" }}
+                  onClick={() => {
+                    setSendMenu(false);
+                    onSendToChat(output);
+                  }}
+                >
+                  <span>发送译文</span>
+                  <span
+                    className="ml-auto text-[11px]"
+                    style={{ color: "var(--text-muted)", opacity: 0.7 }}
+                  >
+                    润色 / 改语意
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="row flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-[12px]"
+                  style={{ color: "var(--text)" }}
+                  onClick={() => {
+                    setSendMenu(false);
+                    onSendToChat(input);
+                  }}
+                >
+                  <span>发送原文</span>
+                  <span
+                    className="ml-auto text-[11px]"
+                    style={{ color: "var(--text-muted)", opacity: 0.7 }}
+                  >
+                    从原文重新打磨
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
         )}
 
         <Button

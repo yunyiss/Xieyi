@@ -227,6 +227,18 @@ export interface TranslateRequest {
   skipCache?: boolean;
 }
 
+/** 原文片段与它的译文，用于左右联动高亮。 */
+export interface TranslateSegment {
+  source: string;
+  target: string;
+  /** 原文 UTF-16 半开区间，与 JS 字符串下标一致 */
+  sourceStart: number;
+  sourceEnd: number;
+  /** 译文 UTF-16 半开区间，不含片段间的拼接符 */
+  targetStart: number;
+  targetEnd: number;
+}
+
 /**
  * 翻译结果。
  *
@@ -236,6 +248,8 @@ export interface TranslateRequest {
 export interface TranslateResult {
   text: string;
   fromCache: boolean;
+  /** 片段级对齐关系，顺序与 `text` 一致 */
+  segments: TranslateSegment[];
 }
 
 export interface ChatMessage {

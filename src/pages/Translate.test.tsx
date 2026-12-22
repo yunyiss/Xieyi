@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../lib/ipc";
@@ -189,7 +189,7 @@ describe("Translate · 未配置提示", () => {
 
 describe("Translate", () => {
   it("把所选语言带进请求，并把译文显示出来", async () => {
-    translateMock.mockResolvedValue({ text: "你好，世界", fromCache: false });
+    translateMock.mockResolvedValue({ text: "你好，世界", fromCache: false, segments: [] });
 
     const user = userEvent.setup();
     render(<Translate />);
@@ -215,8 +215,250 @@ describe("Translate", () => {
     );
   });
 
+  it("选中原文时高亮对应的译文片段", async () => {
+    translateMock.mockResolvedValue({
+      text: "你好。世界。",
+      fromCache: false,
+      segments: [
+        {
+          source: "Hello.",
+          target: "你好。",
+          sourceStart: 0,
+          sourceEnd: 6,
+          targetStart: 0,
+          targetEnd: 3,
+        },
+        {
+          source: "World.",
+          target: "世界。",
+          sourceStart: 7,
+          sourceEnd: 13,
+          targetStart: 3,
+          targetEnd: 6,
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<Translate />);
+    const run = await screen.findByRole("button", { name: "开始翻译" });
+    await waitFor(() => expect(run).toBeEnabled());
+
+    const input = screen.getByPlaceholderText(
+      "粘贴或输入要翻译的内容…",
+    ) as HTMLTextAreaElement;
+    await user.type(input, "Hello. World.");
+    await user.click(run);
+    await screen.findByText("你好。");
+
+    // 选中第一句里的一部分（模拟只选了一个词）
+    input.setSelectionRange(2, 5);
+    fireEvent.select(input);
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-seg="0"]')).toHaveAttribute(
+        "data-active",
+        "true",
+      );
+    });
+    expect(document.querySelector('[data-src-seg="0"]')).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    expect(document.querySelector('[data-seg="1"]')).not.toHaveAttribute(
+      "data-active",
+    );
+  });
+
+  it("选中译文时反查原文片段", async () => {
+    translateMock.mockResolvedValue({
+      text: "你好。世界。",
+      fromCache: false,
+      segments: [
+        {
+          source: "Hello.",
+          target: "你好。",
+          sourceStart: 0,
+          sourceEnd: 6,
+          targetStart: 0,
+          targetEnd: 3,
+        },
+        {
+          source: "World.",
+          target: "世界。",
+          sourceStart: 7,
+          sourceEnd: 13,
+          targetStart: 3,
+          targetEnd: 6,
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<Translate />);
+    const run = await screen.findByRole("button", { name: "开始翻译" });
+    await waitFor(() => expect(run).toBeEnabled());
+    await user.type(
+      screen.getByPlaceholderText("粘贴或输入要翻译的内容…"),
+      "Hello. World.",
+    );
+    await user.click(run);
+    await screen.findByText("你好。");
+
+    const seg = document.querySelector('[data-seg="1"]') as HTMLElement;
+    const range = document.createRange();
+    range.selectNodeContents(seg);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    fireEvent.mouseUp(seg.parentElement as HTMLElement);
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-src-seg="1"]')).toHaveAttribute(
+        "data-active",
+        "true",
+      );
+    });
+  });
+
+  it("编辑原文后清除联动高亮", async () => {
+    translateMock.mockResolvedValue({
+      text: "你好。世界。",
+      fromCache: false,
+      segments: [
+        {
+          source: "Hello.",
+          target: "你好。",
+          sourceStart: 0,
+          sourceEnd: 6,
+          targetStart: 0,
+          targetEnd: 3,
+        },
+        {
+          source: "World.",
+          target: "世界。",
+          sourceStart: 7,
+          sourceEnd: 13,
+          targetStart: 3,
+          targetEnd: 6,
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<Translate />);
+    const run = await screen.findByRole("button", { name: "开始翻译" });
+    await waitFor(() => expect(run).toBeEnabled());
+    const input = screen.getByPlaceholderText(
+      "粘贴或输入要翻译的内容…",
+    ) as HTMLTextAreaElement;
+    await user.type(input, "Hello. World.");
+    await user.click(run);
+    await screen.findByText("你好。");
+
+    input.setSelectionRange(2, 5);
+    fireEvent.select(input);
+    await waitFor(() => {
+      expect(document.querySelector('[data-active="true"]')).not.toBeNull();
+    });
+
+    // 改动原文后，旧对齐立即失效
+    await user.type(input, "!");
+    await waitFor(() => {
+      expect(document.querySelector('[data-active="true"]')).toBeNull();
+    });
+    expect(document.querySelector('[data-seg="0"]')).toBeNull();
+  });
+
+  it("重新翻译后旧高亮不残留", async () => {
+    translateMock.mockResolvedValue({
+      text: "你好。世界。",
+      fromCache: false,
+      segments: [
+        {
+          source: "Hello.",
+          target: "你好。",
+          sourceStart: 0,
+          sourceEnd: 6,
+          targetStart: 0,
+          targetEnd: 3,
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<Translate />);
+    const run = await screen.findByRole("button", { name: "开始翻译" });
+    await waitFor(() => expect(run).toBeEnabled());
+    const input = screen.getByPlaceholderText(
+      "粘贴或输入要翻译的内容…",
+    ) as HTMLTextAreaElement;
+    await user.type(input, "Hello.");
+    await user.click(run);
+    await screen.findByText("你好。");
+
+    input.setSelectionRange(0, 5);
+    fireEvent.select(input);
+    await waitFor(() => {
+      expect(document.querySelector('[data-active="true"]')).not.toBeNull();
+    });
+
+    // 第二次结果没有对齐信息，旧高亮必须消失
+    translateMock.mockResolvedValue({
+      text: "新译文。",
+      fromCache: false,
+      segments: [],
+    });
+    await user.click(screen.getByRole("button", { name: "重新翻译" }));
+    await screen.findByText("新译文。");
+
+    expect(document.querySelector('[data-active="true"]')).toBeNull();
+    expect(document.querySelector('[data-seg="0"]')).toBeNull();
+  });
+
+  it("只点击不产生选区时取消高亮", async () => {
+    translateMock.mockResolvedValue({
+      text: "你好。",
+      fromCache: false,
+      segments: [
+        {
+          source: "Hello.",
+          target: "你好。",
+          sourceStart: 0,
+          sourceEnd: 6,
+          targetStart: 0,
+          targetEnd: 3,
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<Translate />);
+    const run = await screen.findByRole("button", { name: "开始翻译" });
+    await waitFor(() => expect(run).toBeEnabled());
+    const input = screen.getByPlaceholderText(
+      "粘贴或输入要翻译的内容…",
+    ) as HTMLTextAreaElement;
+    await user.type(input, "Hello.");
+    await user.click(run);
+    await screen.findByText("你好。");
+
+    input.setSelectionRange(1, 4);
+    fireEvent.select(input);
+    await waitFor(() => {
+      expect(document.querySelector('[data-active="true"]')).not.toBeNull();
+    });
+
+    // 光标收拢 = 只点击，不高亮
+    input.setSelectionRange(2, 2);
+    fireEvent.select(input);
+    await waitFor(() => {
+      expect(document.querySelector('[data-active="true"]')).toBeNull();
+    });
+  });
+
   it("命中缓存时提示「来自缓存」，且随后自动消失", async () => {
-    translateMock.mockResolvedValue({ text: "你好，世界", fromCache: true });
+    translateMock.mockResolvedValue({ text: "你好，世界", fromCache: true, segments: [] });
 
     const user = userEvent.setup();
     render(<Translate />);
@@ -238,7 +480,7 @@ describe("Translate", () => {
   });
 
   it("提示会随下次翻译更新（不残留上一次的）", async () => {
-    translateMock.mockResolvedValue({ text: "第一版", fromCache: true });
+    translateMock.mockResolvedValue({ text: "第一版", fromCache: true, segments: [] });
 
     const user = userEvent.setup();
     render(<Translate />);
@@ -253,7 +495,7 @@ describe("Translate", () => {
     expect(await screen.findByText("来自缓存")).toBeInTheDocument();
 
     // 第二次不命中：提示要消失，不能挂着上一次的
-    translateMock.mockResolvedValue({ text: "第二版", fromCache: false });
+    translateMock.mockResolvedValue({ text: "第二版", fromCache: false, segments: [] });
     await user.click(screen.getByRole("button", { name: "重新翻译" }));
     await waitFor(() => {
       expect(screen.queryByText("来自缓存")).toBeNull();
@@ -261,7 +503,7 @@ describe("Translate", () => {
   });
 
   it("「重新翻译」会带上 skipCache=true", async () => {
-    translateMock.mockResolvedValue({ text: "你好，世界", fromCache: false });
+    translateMock.mockResolvedValue({ text: "你好，世界", fromCache: false, segments: [] });
 
     const user = userEvent.setup();
     render(<Translate />);
@@ -346,5 +588,88 @@ describe("Translate", () => {
     // 默认选中的是第一个（按 id 排序后），说明翻译专用模型也在列表里
     // 且可被选中——不是被过滤掉了
     expect(screen.getByTitle(/translategemma-4b/)).toBeInTheDocument();
+  });
+
+  it("质检提示里的「重新翻译」必须跳过缓存", async () => {
+    // ── 真实用户踩到的问题 ────────────────────────────────────
+    //
+    // 质检说「译文与原文相同」时点提示里的「重新翻译」，结果还是同一份
+    // 译文——因为它走的是普通 handleRun，默认读缓存。重试必须显式跳过缓存。
+    let qualityCb: ((r: ipc.QualityReport) => void) | null = null;
+    vi.mocked(ipc.onQualityReport).mockImplementation(async (cb) => {
+      qualityCb = cb;
+      return () => {};
+    });
+    translateMock.mockResolvedValue({
+      text: "hello",
+      fromCache: true,
+      segments: [],
+    });
+
+    const user = userEvent.setup();
+    render(<Translate />);
+    const run = await screen.findByRole("button", { name: "开始翻译" });
+    await waitFor(() => expect(run).toBeEnabled());
+    await user.type(
+      screen.getByPlaceholderText("粘贴或输入要翻译的内容…"),
+      "hello",
+    );
+    await user.click(run);
+    await screen.findByText("来自缓存");
+
+    await waitFor(() => expect(qualityCb).not.toBeNull());
+    act(() => {
+      qualityCb?.({
+        requestId: "req-1",
+        segment: "hello",
+        found: "译文与原文相同",
+        codes: ["untranslated"],
+        fixed: false,
+      });
+    });
+
+    // 标题栏那个「重新翻译」带 title，提示条里的没有；这里点提示条里的
+    const retry = screen
+      .getAllByRole("button", { name: "重新翻译" })
+      .find((b) => !b.getAttribute("title"));
+    expect(retry).toBeTruthy();
+    await user.click(retry!);
+
+    await waitFor(() => {
+      expect(translateMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ skipCache: true }),
+      );
+    });
+  });
+
+  it("在对话中调整默认发译文，也可以选择发原文", async () => {
+    translateMock.mockResolvedValue({
+      text: "你好",
+      fromCache: false,
+      segments: [],
+    });
+    const onSend = vi.fn();
+
+    const user = userEvent.setup();
+    render(<Translate onSendToChat={onSend} />);
+    const run = await screen.findByRole("button", { name: "开始翻译" });
+    await waitFor(() => expect(run).toBeEnabled());
+    await user.type(
+      screen.getByPlaceholderText("粘贴或输入要翻译的内容…"),
+      "hello",
+    );
+    await user.click(run);
+    await screen.findByText("你好");
+
+    // 主按钮保持原行为：发译文
+    await user.click(screen.getByRole("button", { name: "在对话中调整" }));
+    expect(onSend).toHaveBeenLastCalledWith("你好");
+
+    // 右侧小菜单可以改成发原文
+    await user.click(
+      screen.getByRole("button", { name: "选择要发送的内容" }),
+    );
+    await user.click(screen.getByText("发送原文"));
+    expect(onSend).toHaveBeenLastCalledWith("hello");
   });
 });
