@@ -24,6 +24,7 @@ import {
   onReasoning,
   onToken,
   onUsage,
+  renameSession,
   saveSession,
   setModelParams,
   type ChatMessage,
@@ -57,6 +58,25 @@ function newSessionId(): string {
   const c = globalThis.crypto as Crypto | undefined;
   if (c?.randomUUID) return c.randomUUID();
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+/** 没手动改过名时，标题取第一条用户消息的开头。 */
+function autoTitleOf(msgs: ChatMessage[]): string {
+  const firstUser = msgs.find((m) => m.role === "user");
+  return firstUser ? firstUser.content.slice(0, 24).replace(/\s+/g, " ") : "新对话";
+}
+
+/**
+ * 从磁盘补回「手动改过名的会话」。
+ *
+ * 保存会话时标题是按第一条消息重算的，只靠内存里的记录，重启应用后再聊
+ * 一句就会把改好的名字覆盖掉。磁盘上的标题与自动标题不一致，说明当初是
+ * 手动改的，记下来让后续保存沿用它。
+ */
+function rememberRenamed(target: Map<string, string>, list: Session[]) {
+  for (const s of list) {
+    if (s.title !== autoTitleOf(s.messages)) target.set(s.id, s.title);
+  }
 }
 
 /**
@@ -245,6 +265,13 @@ export function Chat({
   );
   /** 每个会话各自的输入草稿：切走再回来，写到一半的内容还在，也不会串台 */
   const draftsRef = useRef(new Map<string, string>());
+  /**
+   * 用户手动改过的标题。
+   *
+   * `persist` 默认拿第一条用户消息当标题，否则改完名再聊一句就被覆盖回去，
+   * 看起来像改名没生效。
+   */
+  const renamedRef = useRef(new Map<string, string>());
 
   /** 当前会话正在生成：只有它才显示流式内容与停止按钮 */
   const busy = liveSessionId === sessionId;
@@ -303,7 +330,10 @@ export function Chat({
         prev && (!usable || usable.has(prev)) ? prev : chatModels[0]?.id || "",
       );
 
-      setSessions(await listSessions());
+      const saved = await listSessions();
+      // 手动改过的标题要从磁盘认回来，否则重启后聊一句就被覆盖
+      rememberRenamed(renamedRef.current, saved);
+      setSessions(saved);
       setSetupError("");
     } catch (e) {
       // 运行时未安装 / 引擎未启动属于"还没准备好"，不是"出错了"：
@@ -408,10 +438,8 @@ export function Chat({
 
   const persist = async (msgs: ChatMessage[], currentModel: string, id: string) => {
     if (msgs.length === 0) return;
-    const firstUser = msgs.find((m) => m.role === "user");
-    const title = firstUser
-      ? firstUser.content.slice(0, 24).replace(/\s+/g, " ")
-      : "新对话";
+    // 手动改过名就沿用它，别让下一次保存把标题改回消息开头
+    const title = renamedRef.current.get(id) ?? autoTitleOf(msgs);
 
     // 用量跟着会话一起落盘：切回来、重启应用都能看到真实值
     const measured = usageBySessionRef.current.get(id);
@@ -848,6 +876,17 @@ export function Chat({
     setMessages([]);
   };
 
+  /** 只改标题，后端不会刷新「最后更新」，历史顺序保持不变。 */
+  const renameSessionTitle = async (id: string, title: string) => {
+    try {
+      await renameSession(id, title);
+      renamedRef.current.set(id, title);
+      setSessions(await listSessions());
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const removeSession = async (id: string) => {
     try {
       await deleteSession(id);
@@ -855,6 +894,7 @@ export function Chat({
       discardedSessionRef.current = id;
       usageBySessionRef.current.delete(id);
       draftsRef.current.delete(id);
+      renamedRef.current.delete(id);
       // 删掉的正是当前这条，就顺手开一个新的，避免停在一个已经不存在的会话上
       if (id === sessionIdRef.current) newSession();
       setSessions(await listSessions());
@@ -869,6 +909,7 @@ export function Chat({
       // 当前会话可能还有请求在跑：标成"已删除"，免得它把会话文件写回来
       discardedSessionRef.current = sessionIdRef.current;
       usageBySessionRef.current.clear();
+      renamedRef.current.clear();
       newSession();
       setSessions(await listSessions());
     } catch (e) {
@@ -907,6 +948,7 @@ export function Chat({
           generatingId={liveSessionId}
           onPick={switchSession}
           onNew={newSession}
+          onRename={renameSessionTitle}
           onDelete={removeSession}
           onDeleteAll={removeAllSessions}
         />

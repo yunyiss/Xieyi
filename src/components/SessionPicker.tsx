@@ -10,6 +10,8 @@ interface Props {
   generatingId?: string | null;
   onPick: (id: string) => void;
   onNew: () => void;
+  /** 只改标题，不动「最后更新」时间 */
+  onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
   onDeleteAll: () => void;
 }
@@ -38,17 +40,41 @@ export function SessionPicker({
   generatingId,
   onPick,
   onNew,
+  onRename,
   onDelete,
   onDeleteAll,
 }: Props) {
   const [open, setOpen] = useState(false);
   /** 清空是破坏性操作，改成两段式：点一下变成"再点一次确认" */
   const [confirmClear, setConfirmClear] = useState(false);
+  /** 单条删除也两段式；点别的行或超时会自动复位 */
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  /** 正在改名的那条 */
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftTitle, setDraftTitle] = useState("");
+  const confirmTimer = useRef<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+
+  const clearConfirmTimer = () => {
+    if (confirmTimer.current !== null) {
+      window.clearTimeout(confirmTimer.current);
+      confirmTimer.current = null;
+    }
+  };
+
+  useEffect(
+    () => () => {
+      clearConfirmTimer();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!open) {
       setConfirmClear(false);
+      setConfirmDelete(null);
+      setEditingId(null);
+      clearConfirmTimer();
       return;
     }
     const close = (e: MouseEvent) => {
@@ -64,6 +90,36 @@ export function SessionPicker({
       window.removeEventListener("keydown", esc);
     };
   }, [open]);
+
+  /** 第一次点只进入确认态，第二次才真删。 */
+  const armDelete = (id: string) => {
+    if (confirmDelete === id) {
+      clearConfirmTimer();
+      setConfirmDelete(null);
+      onDelete(id);
+      return;
+    }
+    setConfirmDelete(id);
+    setEditingId(null);
+    clearConfirmTimer();
+    confirmTimer.current = window.setTimeout(() => {
+      setConfirmDelete(null);
+      confirmTimer.current = null;
+    }, 4000);
+  };
+
+  const startRename = (id: string, title: string) => {
+    setConfirmDelete(null);
+    setEditingId(id);
+    setDraftTitle(title);
+  };
+
+  const saveRename = () => {
+    const title = draftTitle.trim();
+    if (!editingId || !title) return;
+    onRename(editingId, title);
+    setEditingId(null);
+  };
 
   return (
     <div ref={ref} className="relative min-w-0 max-w-[280px] flex-1">
@@ -132,6 +188,48 @@ export function SessionPicker({
               <div className="my-1.5 h-px" style={{ background: "var(--border)" }} />
               {sessions.map((s) => {
                 const active = s.id === currentId;
+
+                if (editingId === s.id) {
+                  return (
+                    <div
+                      key={s.id}
+                      className="flex items-center gap-1.5 px-2 py-1.5"
+                    >
+                      <input
+                        autoFocus
+                        value={draftTitle}
+                        maxLength={80}
+                        onChange={(e) => setDraftTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") saveRename();
+                          if (e.key === "Escape") {
+                            // 只取消改名，别把整个历史下拉一起关掉
+                            e.stopPropagation();
+                            setEditingId(null);
+                          }
+                        }}
+                        className="field min-w-0 flex-1 px-2 py-1 text-[12px]"
+                        aria-label="会话标题"
+                      />
+                      <button
+                        className="shrink-0 rounded px-1.5 py-1 text-[11px] disabled:opacity-40"
+                        style={{ color: "var(--brand-text)" }}
+                        onClick={saveRename}
+                        disabled={!draftTitle.trim()}
+                      >
+                        保存
+                      </button>
+                      <button
+                        className="shrink-0 rounded px-1.5 py-1 text-[11px]"
+                        style={{ color: "var(--text-muted)" }}
+                        onClick={() => setEditingId(null)}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  );
+                }
+
                 return (
                   <div
                     key={s.id}
@@ -163,15 +261,36 @@ export function SessionPicker({
                         {stamp(s.updatedAt)}
                       </span>
                     </button>
-                    <button
-                      className="shrink-0 rounded px-1.5 py-1 text-[11px] opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
-                      style={{ color: "var(--danger)" }}
-                      onClick={() => onDelete(s.id)}
-                      title="删除这条对话"
-                      aria-label={`删除对话 ${s.title}`}
+                    <div
+                      className={`flex shrink-0 items-center ${
+                        confirmDelete === s.id
+                          ? "opacity-100"
+                          : "opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+                      }`}
                     >
-                      删除
-                    </button>
+                      <button
+                        className="rounded px-1.5 py-1 text-[11px]"
+                        style={{ color: "var(--brand-text)" }}
+                        onClick={() => startRename(s.id, s.title)}
+                        title="重命名这条对话"
+                        aria-label={`重命名对话 ${s.title}`}
+                      >
+                        改名
+                      </button>
+                      <button
+                        className="rounded px-1.5 py-1 text-[11px]"
+                        style={{ color: "var(--danger)" }}
+                        onClick={() => armDelete(s.id)}
+                        title={
+                          confirmDelete === s.id
+                            ? "再点一次确认删除，之后无法恢复"
+                            : "删除这条对话"
+                        }
+                        aria-label={`删除对话 ${s.title}`}
+                      >
+                        {confirmDelete === s.id ? "确认删除" : "删除"}
+                      </button>
+                    </div>
                   </div>
                 );
               })}

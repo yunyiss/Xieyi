@@ -629,6 +629,7 @@ pub fn run() {
             service::restart_service,
             sessions::list_sessions,
             sessions::save_session,
+            sessions::rename_session,
             sessions::delete_session,
             sessions::delete_all_sessions,
             batch::batch_translate,

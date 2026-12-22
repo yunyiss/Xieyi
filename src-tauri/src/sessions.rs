@@ -116,6 +116,30 @@ pub fn save_session(app: AppHandle, mut session: Session) -> Result<(), String> 
     std::fs::write(path, json).map_err(|e| format!("保存会话失败: {e}"))
 }
 
+/// 只改标题，**不动 `updated_at`**——改名不该把会话顶到历史最前面。
+#[tauri::command]
+pub fn rename_session(app: AppHandle, id: String, title: String) -> Result<(), String> {
+    if id.is_empty() || id.contains(['/', '\\', '.']) {
+        return Err("会话 id 不合法".into());
+    }
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("标题不能为空".into());
+    }
+    if title.chars().count() > 80 {
+        return Err("标题太长（最多 80 字）".into());
+    }
+
+    let path = sessions_dir(&app)?.join(format!("{id}.json"));
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("读取会话失败: {e}"))?;
+    let mut session: Session =
+        serde_json::from_str(&raw).map_err(|e| format!("解析会话失败: {e}"))?;
+    session.title = title.to_string();
+
+    let json = serde_json::to_string_pretty(&session).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| format!("保存会话失败: {e}"))
+}
+
 #[tauri::command]
 pub fn delete_session(app: AppHandle, id: String) -> Result<(), String> {
     // 只允许用 id 拼文件名，防住 ../ 之类的越界

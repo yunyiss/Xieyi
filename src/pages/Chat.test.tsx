@@ -46,6 +46,7 @@ vi.mock("../lib/ipc", async (importOriginal) => {
     newRequestId: vi.fn(() => "req-1"),
     thinkingTiers: vi.fn(async () => []),
     saveSession: vi.fn(async () => {}),
+    renameSession: vi.fn(async () => {}),
     setModelParams: vi.fn(async () => ({ ctx: 4096, thinking: "off" as const })),
     deleteSession: vi.fn(async () => {}),
     deleteAllSessions: vi.fn(async () => 0),
@@ -478,6 +479,53 @@ describe("Chat", () => {
           ([s]) =>
             s.id !== "saved" &&
             s.messages.some((m) => m.content === "迟到的回答"),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  /**
+   * 改过的标题要能留住。
+   *
+   * 保存会话时标题是按第一条消息重算的：不管手动改名的话，下次发消息就会
+   * 把名字覆盖回旧消息的开头，用户会觉得改名白做了。
+   */
+  it("手动改过的标题不会被下一条消息覆盖", async () => {
+    vi.mocked(ipc.listSessions).mockResolvedValue([
+      {
+        id: "saved",
+        title: "旧对话",
+        model: "demo.gguf",
+        updatedAt: 1,
+        messages: [
+          { id: "u1", role: "user", content: "旧问题" },
+          { id: "a1", role: "assistant", content: "旧回答" },
+        ],
+      },
+    ]);
+    chatMock.mockResolvedValue("新回答");
+
+    await renderReady();
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByText("旧对话"));
+
+    // 在这条会话上改名
+    await user.click(screen.getByLabelText("对话历史"));
+    await user.click(screen.getByRole("button", { name: "重命名对话 旧对话" }));
+    const field = screen.getByRole("textbox", { name: "会话标题" });
+    await user.clear(field);
+    await user.type(field, "改过的名字");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(ipc.renameSession).toHaveBeenCalledWith("saved", "改过的名字");
+
+    // 再聊一句，落盘的标题仍是改过的名字
+    await sendText("再问一句");
+    await waitFor(() =>
+      expect(
+        saveMock.mock.calls.some(
+          ([s]) => s.id === "saved" && s.title === "改过的名字",
         ),
       ).toBe(true),
     );
