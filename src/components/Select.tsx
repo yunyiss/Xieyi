@@ -5,6 +5,13 @@ export interface SelectOption<T extends string | number> {
   label: string;
   /** 右侧灰色说明，例如「思考」「已加载」 */
   hint?: string;
+  /** 行内小操作，例如对已加载模型「让位」；点击不会选中该行 */
+  action?: {
+    label: string;
+    title?: string;
+    disabled?: boolean;
+    onClick: () => void;
+  };
 }
 
 interface Props<T extends string | number> {
@@ -166,8 +173,6 @@ export function Select<T extends string | number>({
 
       {open && (
         <div
-          id={listId}
-          role="listbox"
           className={`popover absolute top-full z-30 mt-1.5 min-w-full overflow-y-auto p-1 ${
             align === "right" ? "right-0" : "left-0"
           }`}
@@ -178,48 +183,67 @@ export function Select<T extends string | number>({
             maxHeight: `min(56vh, ${8 + options.length * 44}px)`,
           }}
         >
-          {options.map((o, i) => {
-            const isSelected = o.value === value;
-            return (
-              <button
-                key={String(o.value)}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                className={`row flex w-full items-center gap-2.5 text-left ${SIZE[size].item}`}
-                style={{
-                  color: isSelected ? "var(--brand-text)" : "var(--text)",
-                }}
-                data-selected={isSelected}
-                data-active={i === active}
-                onMouseEnter={() => setActive(i)}
-                onClick={() => commit(i)}
-              >
-                <span className="flex w-3 shrink-0 justify-center">
-                  {isSelected && (
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
-                      <path
-                        d="M5 12.5 10 17.5 19 7"
-                        stroke="currentColor"
-                        strokeWidth="2.4"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  )}
-                </span>
-                <span className="min-w-0 flex-1 truncate">{o.label}</span>
-                {o.hint && (
-                  <span
-                    className="shrink-0 text-[11px]"
-                    style={{ color: "var(--text-muted)", opacity: 0.7 }}
-                  >
-                    {o.hint}
+          <div id={listId} role="listbox">
+            {options.map((o, i) => {
+              const isSelected = o.value === value;
+              return (
+                <div
+                  key={String(o.value)}
+                  role="option"
+                  aria-selected={isSelected}
+                  className={`row flex w-full cursor-pointer items-center gap-2.5 text-left ${SIZE[size].item}`}
+                  style={{
+                    color: isSelected ? "var(--brand-text)" : "var(--text)",
+                  }}
+                  data-selected={isSelected}
+                  data-active={i === active}
+                  onMouseEnter={() => setActive(i)}
+                  onClick={() => commit(i)}
+                >
+                  <span className="flex w-3 shrink-0 justify-center">
+                    {isSelected && (
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
+                        <path
+                          d="M5 12.5 10 17.5 19 7"
+                          stroke="currentColor"
+                          strokeWidth="2.4"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    )}
                   </span>
-                )}
-              </button>
-            );
-          })}
+                  <span className="min-w-0 flex-1 truncate">{o.label}</span>
+                  {o.action && (
+                    <button
+                      type="button"
+                      className="shrink-0 rounded-full border px-2 py-0.5 text-[11px] leading-4 transition-colors hover:bg-[var(--brand-soft)] disabled:cursor-default disabled:opacity-60"
+                      style={{
+                        borderColor: "var(--border)",
+                        color: "var(--brand-text)",
+                      }}
+                      disabled={o.action.disabled}
+                      title={o.action.title}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        o.action?.onClick();
+                      }}
+                    >
+                      {o.action.label}
+                    </button>
+                  )}
+                  {o.hint && (
+                    <span
+                      className="shrink-0 text-[11px]"
+                      style={{ color: "var(--text-muted)", opacity: 0.7 }}
+                    >
+                      {o.hint}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

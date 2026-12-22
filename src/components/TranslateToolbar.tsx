@@ -1,4 +1,5 @@
-import type { RouterModel } from "../lib/ipc";
+import { useEffect, useRef, useState } from "react";
+import { abort, type RouterModel } from "../lib/ipc";
 import { SOURCE_LANGUAGES, TARGET_LANGUAGES } from "../lib/languages";
 import { ModelLoadInfoChip, type LoadActual } from "./ModelLoadInfoChip";
 import { ModelStateBadge, stateLabel } from "./ModelStateBadge";
@@ -36,6 +37,47 @@ export function TranslateToolbar({
 }: Props) {
   const currentState =
     models.find((m) => m.id === model)?.state ?? "unloaded";
+  const [releasingId, setReleasingId] = useState<string | null>(null);
+  const [releaseError, setReleaseError] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
+  const errorTimer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (errorTimer.current !== null) window.clearTimeout(errorTimer.current);
+    },
+    [],
+  );
+
+  const isResident = (state: string) =>
+    state === "loaded" ||
+    state === "loading" ||
+    state === "warming" ||
+    state === "unloading";
+
+  /**
+   * 只卸载指定模型。
+   *
+   * 早先是「一键让位」卸载全部，但路由器只驻留一个模型时，界面上
+   * 可能残留多个「已加载」；批量卸载既看不出卸了谁，也容易误伤。
+   * 现在按钮就在那一行右侧，卸哪个点哪个。
+   */
+  const releaseOne = async (id: string) => {
+    if (releasingId !== null) return;
+    setReleasingId(id);
+    setReleaseError(null);
+    try {
+      await abort(id);
+    } catch (e) {
+      setReleaseError({ id, message: String(e) });
+      if (errorTimer.current !== null) window.clearTimeout(errorTimer.current);
+      errorTimer.current = window.setTimeout(() => setReleaseError(null), 4000);
+    } finally {
+      setReleasingId(null);
+    }
+  };
 
   return (
     <div className="flex flex-nowrap items-center gap-2">
@@ -76,6 +118,22 @@ export function TranslateToolbar({
           value: m.id,
           label: m.id,
           hint: stateLabel(m.state),
+          action: isResident(m.state)
+            ? {
+                label:
+                  releasingId === m.id
+                    ? "让位中…"
+                    : releaseError?.id === m.id
+                      ? "让位失败"
+                      : "让位",
+                title:
+                  releaseError?.id === m.id
+                    ? releaseError.message
+                    : "卸载这个模型，把显存还给前台程序；正在生成时会中断当前请求",
+                disabled: releasingId !== null || disabled,
+                onClick: () => void releaseOne(m.id),
+              }
+            : undefined,
         }))}
         onChange={onModel}
         disabled={disabled || models.length === 0}

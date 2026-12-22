@@ -658,6 +658,9 @@ export const probeRam = () => invoke<MemoryInfo | null>("probe_ram");
 export const listSessions = () => invoke<Session[]>("list_sessions");
 export const saveSession = (session: Session) =>
   invoke<void>("save_session", { session });
+/** 只改标题，不改「最后更新」时间。 */
+export const renameSession = (id: string, title: string) =>
+  invoke<void>("rename_session", { id, title });
 export const deleteSession = (id: string) =>
   invoke<void>("delete_session", { id });
 /** 清空全部历史会话，返回删掉的数量。 */

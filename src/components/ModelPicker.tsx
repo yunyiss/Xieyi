@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { thinkingTiers, type RouterModel, type ThinkingMode, type ThinkingTier } from "../lib/ipc";
+import {
+  abort,
+  thinkingTiers,
+  type RouterModel,
+  type ThinkingMode,
+  type ThinkingTier,
+} from "../lib/ipc";
 
 /** 只放文案；「需要多少上下文」「实际额度」全部来自后端的 `thinking_tiers`。 */
 const TIER_LABEL: Record<ThinkingMode, { label: string; hint: string }> = {
@@ -74,6 +80,11 @@ export function ModelPicker({
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<View>("root");
   const [tiers, setTiers] = useState<ThinkingTier[]>([]);
+  const [releasingId, setReleasingId] = useState<string | null>(null);
+  const [releaseError, setReleaseError] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
   // 档位表由后端给，前端不另抄一份数字
@@ -94,6 +105,7 @@ export function ModelPicker({
   useEffect(() => {
     if (!open) {
       setView("root");
+      setReleaseError(null);
       return;
     }
     const close = (e: MouseEvent) => {
@@ -112,6 +124,25 @@ export function ModelPicker({
 
   const current = models.find((m) => m.id === model);
   const dot = stateDot(current?.state ?? "unloaded");
+  const isResident = (state: string) =>
+    state === "loaded" ||
+    state === "loading" ||
+    state === "warming" ||
+    state === "unloading";
+
+  /** 只卸载指定模型；按钮就在那一行，卸哪个点哪个。 */
+  const releaseOne = async (id: string) => {
+    if (releasingId !== null) return;
+    setReleasingId(id);
+    setReleaseError(null);
+    try {
+      await abort(id);
+    } catch (e) {
+      setReleaseError({ id, message: String(e) });
+    } finally {
+      setReleasingId(null);
+    }
+  };
   const shortModel = (model || "未发现模型").replace(/\.gguf$/i, "");
   const activeThinking = TIER_LABEL[thinking] ?? TIER_LABEL.off;
   // 「关闭」「默认」不占用触发器空间，只在菜单里体现
@@ -201,6 +232,24 @@ export function ModelPicker({
                       onModel(m.id);
                       setOpen(false);
                     }}
+                    action={
+                      isResident(m.state)
+                        ? {
+                            label:
+                              releasingId === m.id
+                                ? "让位中…"
+                                : releaseError?.id === m.id
+                                  ? "让位失败"
+                                  : "让位",
+                            title:
+                              releaseError?.id === m.id
+                                ? releaseError.message
+                                : "卸载这个模型，把显存还给前台程序；正在生成时会中断当前请求",
+                            disabled: releasingId !== null,
+                            onClick: () => void releaseOne(m.id),
+                          }
+                        : undefined
+                    }
                   />
                 ))}
               </div>
@@ -263,46 +312,69 @@ function Row({
   );
 }
 
-/** 列表里的可选项：左勾选、中间标题、右侧说明。 */
+/** 列表里的可选项：左勾选、中间标题、右侧说明；已加载的可带行内操作。 */
 function Item({
   selected,
   label,
   hint,
   onClick,
+  action,
 }: {
   selected: boolean;
   label: string;
   hint: string;
   onClick: () => void;
+  action?: {
+    label: string;
+    title?: string;
+    disabled?: boolean;
+    onClick: () => void;
+  };
 }) {
   return (
-    <button
-      className="row flex min-h-11 w-full items-center gap-3 px-3 text-left text-[14px]"
-      style={{ color: "var(--text)" }}
+    <div
+      className="row flex min-h-11 w-full items-center"
       data-selected={selected}
-      onClick={onClick}
     >
-      <span className="flex w-3 shrink-0 justify-center">
-        {selected && (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
-            <path
-              d="M5 12.5 10 17.5 19 7"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        )}
-      </span>
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <button
+        className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-[14px]"
+        style={{ color: "var(--text)" }}
+        onClick={onClick}
+      >
+        <span className="flex w-3 shrink-0 justify-center">
+          {selected && (
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
+              <path
+                d="M5 12.5 10 17.5 19 7"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
+        </span>
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+      </button>
+      {action && (
+        <button
+          type="button"
+          className="mr-2 shrink-0 rounded-full border px-2 py-0.5 text-[11px] leading-4 transition-colors hover:bg-[var(--brand-soft)] disabled:cursor-default disabled:opacity-60"
+          style={{ borderColor: "var(--border)", color: "var(--brand-text)" }}
+          disabled={action.disabled}
+          title={action.title}
+          onClick={action.onClick}
+        >
+          {action.label}
+        </button>
+      )}
       <span
-        className="shrink-0 text-[11px]"
+        className="w-[52px] shrink-0 pr-3 text-right text-[11px]"
         style={{ color: "var(--text-muted)", opacity: 0.6 }}
       >
         {hint}
       </span>
-    </button>
+    </div>
   );
 }
 
