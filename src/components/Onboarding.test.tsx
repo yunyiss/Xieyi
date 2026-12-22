@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import * as ipc from "../lib/ipc";
+import type { RouterModel } from "../lib/ipc";
 import { Onboarding } from "./Onboarding";
 
 /** 原生拖放回调：测试里手动推 drop 事件。 */
@@ -305,6 +306,15 @@ describe("Onboarding", () => {
     });
     vi.mocked(ipc.discoverRuntimes).mockResolvedValue([]);
     vi.mocked(ipc.listRouterModels).mockResolvedValue([]);
+    // 有一个用例会把 restartService 换成永不兑现的 Promise（测「重启中」），
+    // 不清掉会泄漏到下一条：pickDir 永远停在重启那一步。
+    vi.mocked(ipc.restartService).mockReset();
+    vi.mocked(ipc.restartService).mockResolvedValue({
+      running: true,
+      port: 8080,
+      loaded: [],
+      modelsDir: "D:/models",
+    });
   });
 
   it("渲染引导层且不阻塞（能拿到「稍后配置」）", async () => {
@@ -1206,6 +1216,64 @@ describe("Onboarding", () => {
     await waitFor(() => {
       expect(ipc.restartService).toHaveBeenCalled();
     });
+  });
+
+  it("晚到的旧刷新不能清空新刷新的模型列表", async () => {
+    // ── 真实用户踩到的第三个症状 ──────────────────────────────
+    //
+    // 症状：选完模型目录、引擎也重启了，界面却回到「让我加模型」，
+    // 手动再重启一次引擎才好。
+    //
+    // 根因是**旧请求晚回来**：挂载时的 refresh 还在等 listRouterModels
+    // （引擎刚起要十几秒），用户这时选了目录，新 refresh 已经数到模型；
+    // 随后旧请求因为引擎被杀而失败，把 models 清成 []，覆盖了新结果。
+    //
+    // 变异验证：去掉 refreshSeq 的新旧判断 → 本条失败。
+    vi.mocked(ipc.getRuntimeStatus).mockResolvedValue({
+      installed: true,
+      version: "b11714",
+      backend: "vulkan",
+      serverPath: "D:/runtime/llama-server.exe",
+      modelsDir: "D:/models",
+      partialBytes: 0,
+    });
+    vi.mocked(ipc.getAppInfo).mockResolvedValue({
+      os: "windows",
+      arch: "x86_64",
+      version: "0.1.0",
+      dataDir: "C:/data",
+      modelsDir: "D:/models",
+      modelsDirConfigured: true,
+      runtimeVersion: "b11714",
+      portable: false,
+    });
+
+    let releaseOld!: (list: RouterModel[]) => void;
+    const old = new Promise<RouterModel[]>((resolve) => {
+      releaseOld = resolve;
+    });
+    // 前面的用例可能留下 once 队列，先清空，保证「第一次调用」就是我们
+    // 挂起的那次；否则挂起的会是第二次刷新，界面永远等不到结果。
+    vi.mocked(ipc.listRouterModels).mockReset();
+    vi.mocked(ipc.listRouterModels)
+      .mockImplementationOnce(() => old)
+      .mockResolvedValue([{ id: "m1", state: "unloaded" }]);
+
+    renderOnboarding();
+    // 第一次刷新（挂载时）卡在这个请求上
+    await waitFor(() => expect(ipc.listRouterModels).toHaveBeenCalledTimes(1));
+
+    const user = userEvent.setup();
+    const btn = await screen.findByRole("button", { name: /更换目录|选择模型目录/ });
+    await user.click(btn);
+
+    // 新刷新已经数到 1 个模型
+    await screen.findByText("已发现 1 个");
+
+    // 旧请求这时才回来，且是空结果；不能覆盖新结果
+    releaseOld([]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByText("已发现 1 个")).toBeInTheDocument();
   });
 
   it("选完模型目录后，路径显示立刻更新（不用等重启引擎）", async () => {

@@ -183,6 +183,22 @@ export function Onboarding({ onDone, onChanged }: Props) {
    */
   const aliveRef = useRef(true);
 
+  /**
+   * 第几次刷新。
+   *
+   * `refresh()` 会在挂载、下载完成、选目录、换引擎后并发跑多次。
+   * 早先只有 `aliveRef`，只能防「组件已卸载」，防不住「旧请求晚回来」：
+   *
+   * 1. 挂载时的 refresh 正在 `listRouterModels`（引擎刚起，要等十几秒）
+   * 2. 用户这时候选了模型目录，pickDir 重启引擎并触发新的 refresh
+   * 3. 新 refresh 正确数到模型；旧 refresh 的请求随后失败（引擎被杀），
+   *    把 `models` 清成 `[]` —— 界面于是又回到「让我加模型」
+   *
+   * 手动重启引擎之所以能好，只是因为那之后没有旧请求再回来覆盖。
+   * 现在每次刷新领一个序号，只有最新那次允许写状态。
+   */
+  const refreshSeq = useRef(0);
+
   useEffect(() => {
     aliveRef.current = true;
     return () => {
@@ -200,6 +216,9 @@ export function Onboarding({ onDone, onChanged }: Props) {
   const downloadSettled = useRef(false);
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeq.current;
+    /** 组件还挂着，且这次仍是最新刷新 —— 两个条件都满足才允许写状态。 */
+    const current = () => aliveRef.current && refreshSeq.current === seq;
     try {
       // 用户是否真的选过目录，只有 AppInfo 知道：
       // RuntimeStatus.modelsDir 总有默认值，不能用来判断。
@@ -209,33 +228,34 @@ export function Onboarding({ onDone, onChanged }: Props) {
       // 旧值渲染一帧再跳变。卸载保护见下面的 `aliveRef`。
       try {
         const info = await getAppInfo();
-        if (!aliveRef.current) return;
+        if (!current()) return;
         setDirConfigured(info.modelsDirConfigured);
       } catch {
-        if (!aliveRef.current) return;
+        if (!current()) return;
         setDirConfigured(false);
       }
 
       const rt = await getRuntimeStatus();
-      if (!aliveRef.current) return;
+      if (!current()) return;
       setRuntime(rt);
       // 以后端值为准校正显示（覆盖乐观更新，也覆盖首次加载）
       if (rt.modelsDir) setModelsDirShown(rt.modelsDir);
       if (!rt.installed) {
-        setModels([]);
+        if (current()) setModels([]);
         return;
       }
+      if (!current()) return;
       setScanning(true);
       try {
         const list = await listRouterModels();
-        if (aliveRef.current) setModels(list);
+        if (current()) setModels(list);
       } catch {
-        if (aliveRef.current) setModels([]);
+        if (current()) setModels([]);
       } finally {
-        if (aliveRef.current) setScanning(false);
+        if (current()) setScanning(false);
       }
     } catch (e) {
-      if (aliveRef.current) showNotice("error", String(e));
+      if (current()) showNotice("error", String(e));
     }
   }, []);
 
